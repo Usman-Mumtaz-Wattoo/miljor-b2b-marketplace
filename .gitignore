@@ -1,0 +1,79 @@
+# =============================================================================
+# MilJor Project - Root .gitignore
+# Prevents secrets, environment configurations, and build artifacts from leaking
+# =============================================================================
+
+# Environment Secrets (NEVER COMMIT SENSITIVE KEYS / PASSWORDS)
+.env
+.env.*
+!.env.example
+*.env
+
+# Dependencies
+node_modules/
+*/node_modules/
+
+# Production Builds & Output
+dist/
+dist-ssr/
+build/
+*/dist/
+
+# Logs & Debugging
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Database Dumps & Backups
+*.sql.bak
+*.dump
+database/backups/
+backend/database/backups/
+
+# Operating System & IDE Cache
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Test Coverage & Reports
+coverage/
+*/coverage/
+
+# MilJor deployment security
+**/.env
+**/.env.*
+!**/.env.example
+
+# Private credentials and certificates
+pass.txt
+certificates/
+
+# Local backups and archives
+_archive_backups/
+**/backups/
+
+# Dependencies and generated files
+**/node_modules/
+frontend/dist/
+**/__pycache__/
+*.py[cod]
+
+# Logs
+*.log
+npm-debug.log*
+
+# Exclude local frontend backups
+**/.theme_backup/
+**/*.bak
+**/*.before-*.bak
+**/*.backup.jsx
