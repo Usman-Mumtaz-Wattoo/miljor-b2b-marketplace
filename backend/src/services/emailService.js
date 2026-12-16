@@ -17,18 +17,21 @@ const db = require('../config/db');
 class EmailService {
   constructor(env = process.env) {
     this._env = env;
-    this.nodeEnv = env.NODE_ENV || 'development';
-    const defaultFrom = env.MAIL_FROM_EMAIL
-      ? (env.MAIL_FROM_NAME ? `"${env.MAIL_FROM_NAME}" <${env.MAIL_FROM_EMAIL}>` : env.MAIL_FROM_EMAIL)
+    const stripQuotes = (v) => (typeof v === 'string' ? v.trim().replace(/^["']+|["']+$/g, '') : v);
+    this.nodeEnv = stripQuotes(env.NODE_ENV) || 'development';
+    const mailFromEmail = stripQuotes(env.MAIL_FROM_EMAIL);
+    const mailFromName = stripQuotes(env.MAIL_FROM_NAME);
+    const defaultFrom = mailFromEmail
+      ? (mailFromName ? `"${mailFromName}" <${mailFromEmail}>` : mailFromEmail)
       : 'MilJor Notifications <noreply@miljor.com>';
-    this.emailFrom = env.EMAIL_FROM || defaultFrom;
-    this.emailMode = (env.TRANSACTIONAL_EMAIL_MODE || env.EMAIL_MODE || (this.nodeEnv === 'test' ? 'mock' : (this.nodeEnv === 'production' ? 'smtp' : 'sandbox'))).toLowerCase();
-    this.smtpHost = env.SMTP_HOST || null;
-    this.smtpPort = parseInt(env.SMTP_PORT, 10) || 587;
-    this.smtpUser = env.SMTP_USER || null;
-    this.smtpPass = env.SMTP_PASS || null;
-    this.mailtrapApiToken = (env.MAILTRAP_API_TOKEN || '').trim() || null;
-    this.mailtrapInboxId = (env.MAILTRAP_INBOX_ID || '').trim() || null;
+    this.emailFrom = (env.EMAIL_FROM && env.EMAIL_FROM.trim()) || defaultFrom;
+    this.emailMode = (stripQuotes(env.TRANSACTIONAL_EMAIL_MODE) || stripQuotes(env.EMAIL_MODE) || (this.nodeEnv === 'test' ? 'mock' : (this.nodeEnv === 'production' ? 'smtp' : 'sandbox'))).toLowerCase();
+    this.smtpHost = stripQuotes(env.SMTP_HOST) || null;
+    this.smtpPort = parseInt(stripQuotes(env.SMTP_PORT), 10) || 587;
+    this.smtpUser = stripQuotes(env.SMTP_USER) || null;
+    this.smtpPass = stripQuotes(env.SMTP_PASS) || null;
+    this.mailtrapApiToken = stripQuotes(env.MAILTRAP_API_TOKEN) || null;
+    this.mailtrapInboxId = stripQuotes(env.MAILTRAP_INBOX_ID) || null;
 
     // Secret validation (FIX 2): strictly require an explicitly provisioned 64-hex (32-byte) cryptographically random secret in production
     // Never generate an unsafe ephemeral or fallback secret in production. Never log secrets.
@@ -41,7 +44,7 @@ class EmailService {
         );
       }
 
-      const trimmed = secret.trim();
+      const trimmed = stripQuotes(secret);
 
       // Canonical format check: exactly 64 hexadecimal characters
       if (!/^[0-9a-fA-F]{64}$/.test(trimmed)) {

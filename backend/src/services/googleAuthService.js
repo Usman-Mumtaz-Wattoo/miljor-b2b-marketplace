@@ -17,8 +17,9 @@ const db = require('../config/db');
 
 class GoogleAuthService {
   constructor() {
-    this.clientId = process.env.GOOGLE_CLIENT_ID || null;
-    this.isEnabled = process.env.GOOGLE_AUTH_ENABLED !== 'false' && Boolean(process.env.GOOGLE_CLIENT_ID);
+    const rawId = (process.env.GOOGLE_CLIENT_ID || '').trim().replace(/^["']+|["']+$/g, '');
+    this.clientId = rawId || null;
+    this.isEnabled = process.env.GOOGLE_AUTH_ENABLED !== 'false' && Boolean(this.clientId);
     this.client = this.clientId ? new OAuth2Client(this.clientId) : new OAuth2Client();
   }
 
