@@ -63,7 +63,7 @@ export function SupplierPoolOperationsPanel({inventory,delivery,insights,alerts,
                 style={{backgroundColor:'var(--brand-accent)',color:'var(--text-on-champagne)'}}
               >
                 <RotateCcw size={12}/>
-                <span>{restoringId===x.supplier_listing_id?'Unarchiving…':'Unarchive & Activate'}</span>
+                <span>{restoringId===x.supplier_listing_id?'Unarchiving…':'Unarchive'}</span>
               </button>
               <Link to="/supplier/catalog?tab=archived" className="text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]">Open in Catalog</Link>
             </div>}

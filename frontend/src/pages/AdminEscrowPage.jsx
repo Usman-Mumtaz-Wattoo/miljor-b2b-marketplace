@@ -46,7 +46,7 @@ export function AdminEscrowPage() {
 
   return (
     <AppShell>
-      <div className="miljor-fade-up max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
+      <div className="miljor-fade-up w-full max-w-full mx-auto p-4 sm:p-6 space-y-6">
         <header className="rounded-3xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 sm:p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <Link to="/admin" className="inline-flex items-center gap-1 text-xs text-[var(--text-muted)] hover:text-[var(--brand-accent)] mb-1">
@@ -56,7 +56,7 @@ export function AdminEscrowPage() {
             <div className="flex items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-[var(--brand-accent)]" />
               <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)]">
-                Pool Escrow &amp; Payouts
+                Escrow
               </h1>
             </div>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
@@ -116,7 +116,7 @@ export function AdminEscrowPage() {
             {directOrders.length > 0 && (
               <div className="space-y-3">
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  Direct, Sourcing Hub &amp; Flash Orders ({directOrders.length})
+                  Orders ({directOrders.length})
                 </h2>
                 {directOrders.map((ord) => (
                   <div key={`direct-${ord.order_id}`} className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 flex flex-wrap items-center justify-between gap-3">
@@ -197,7 +197,7 @@ export function AdminEscrowPage() {
                           }}
                           className="landing-gradient-cta rounded-xl px-3.5 py-1.5 text-xs font-semibold cursor-pointer"
                         >
-                          Prepare &amp; Approve Payout
+                          Approve
                         </button>
                       )}
                       {ord.disbursement_code && (

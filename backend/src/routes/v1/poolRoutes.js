@@ -90,11 +90,12 @@ router.put(
   poolController.confirmPool
 );
 
-// Cancel a DRAFT/ACTIVE pool
+// Cancel a DRAFT/ACTIVE pool (R7: optional transactional idempotency guard)
 router.put(
   '/:id/cancel',
   protect,
   authorize('SUPPLIER', 'ADMIN', 'SUPER_ADMIN'),
+  idempotencyGuard.optional,
   poolController.cancelPool
 );
 

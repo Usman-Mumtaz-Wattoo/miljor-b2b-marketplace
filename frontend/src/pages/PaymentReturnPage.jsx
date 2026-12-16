@@ -123,7 +123,7 @@ export function PaymentReturnPage() {
     }
 
     if (!isAuthenticated) {
-      navigate(`/login?redirect=${encodeURIComponent(location.pathname + location.search)}`);
+      setState('AUTH_REQUIRED');
       return;
     }
 
@@ -136,6 +136,56 @@ export function PaymentReturnPage() {
   return (
     <AppShell>
       <div className="p-4 sm:p-6 lg:p-8 max-w-3xl mx-auto space-y-8 my-8">
+        {/* State 0: AUTH_REQUIRED (Unauthenticated /payment/return visit — safe prompt without redirect) */}
+        {state === 'AUTH_REQUIRED' && (
+          <div
+            className="p-8 sm:p-12 rounded-3xl border text-center space-y-6 shadow-sm"
+            style={{
+              backgroundColor: 'var(--bg-surface)',
+              borderColor: 'var(--border-subtle)'
+            }}
+          >
+            <div className="w-16 h-16 rounded-3xl mx-auto flex items-center justify-center border bg-amber-500/10 border-amber-500/20 text-amber-600 dark:text-amber-400">
+              <ShieldCheck className="w-9 h-9" />
+            </div>
+
+            <div className="space-y-2">
+              <h1 className="text-2xl font-display font-bold" style={{ color: 'var(--text-primary)' }}>
+                Sign In to Verify Payment Status
+              </h1>
+              <p className="text-xs sm:text-sm max-w-lg mx-auto" style={{ color: 'var(--text-muted)' }}>
+                Payment confirmation is verified directly with your MilJor Buyer account and Safepay settlement records. Sign in to view your authoritative payment status.
+              </p>
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+              <Link
+                to="/login"
+                state={{ from: location }}
+                className="w-full sm:w-auto px-6 py-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 shadow-xs transition"
+                style={{
+                  backgroundColor: 'var(--brand-accent)',
+                  color: '#072a21'
+                }}
+              >
+                <span>Sign In to Continue</span>
+                <ArrowRight className="w-4 h-4" />
+              </Link>
+              <Link
+                to="/pools"
+                className="w-full sm:w-auto px-6 py-3 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 border hover:opacity-90 transition"
+                style={{
+                  backgroundColor: 'var(--bg-elevated)',
+                  borderColor: 'var(--border-subtle)',
+                  color: 'var(--text-primary)'
+                }}
+              >
+                <span>Browse Pools</span>
+              </Link>
+            </div>
+          </div>
+        )}
+
         {/* State 1: VERIFYING */}
         {state === 'VERIFYING' && (
           <div
@@ -174,7 +224,7 @@ export function PaymentReturnPage() {
 
             <div className="space-y-2">
               <span className="text-[11px] font-mono uppercase tracking-wider px-2.5 py-0.5 rounded-full border miljor-badge-active">
-                Payment Confirmed & Secured in Escrow
+                Confirmed
               </span>
               <h1 className="text-2xl sm:text-3xl font-display font-bold" style={{ color: 'var(--text-primary)' }}>
                 Procurement Order Funded

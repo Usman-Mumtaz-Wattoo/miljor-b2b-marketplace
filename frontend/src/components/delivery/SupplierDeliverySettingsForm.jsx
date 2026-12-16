@@ -529,7 +529,7 @@ export default function SupplierDeliverySettingsForm({ onSaved }) {
 
             <div>
               <label className="block text-xs font-semibold text-stone-600 dark:text-stone-300 mb-1">
-                Depot / Godown Name
+                Depot
               </label>
               <input
                 type="text"

@@ -204,7 +204,7 @@ export const OrdersPage = () => {
 
   return (
     <AppShell>
-      <div className="miljor-fade-up p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-8 transition-colors duration-200">
+      <div className="miljor-fade-up p-4 sm:p-6 lg:p-8 w-full max-w-full mx-auto space-y-8 transition-colors duration-200">
         {/* Page Header */}
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
           <div>
@@ -219,7 +219,7 @@ export const OrdersPage = () => {
               <span>{isAuthenticated ? (isSupplier ? `Supplier Account · ${user?.business_name || user?.full_name || 'Verified Supplier'}` : `Buyer Account · ${user?.business_name || user?.full_name || 'Verified Member'}`) : 'Guest Preview'}</span>
             </div>
             <h1 className="font-sans font-bold text-2xl sm:text-3xl tracking-tight" style={{ color: 'var(--text-primary)' }}>
-              {isSupplier ? 'Orders & Fulfillment' : 'Orders & Commitments'}
+              {isSupplier ? 'Orders' : 'Orders'}
             </h1>
             <p className="mt-1 text-xs sm:text-sm max-w-xl" style={{ color: 'var(--text-secondary)' }}>
               {isSupplier ? 'Manage funded buyer orders and coordinate dispatch.' : 'Track your active pool commitments, payments, and deliveries.'}
@@ -318,7 +318,7 @@ export const OrdersPage = () => {
           {[
             { id: 'ALL', label: 'All Orders' },
             { id: 'PENDING', label: 'Pending Payment' },
-            { id: 'PAID', label: 'Paid & Active' },
+            { id: 'PAID', label: 'Paid' },
             { id: 'DELIVERED', label: 'Delivered' },
           ].map((tab) => {
             const isActive = activeTab === tab.id;
@@ -423,7 +423,7 @@ export const OrdersPage = () => {
               {!ordersLoading && filteredProcurement.length > 0 && (
                 <section className="space-y-3" aria-label="Orders queue">
                   <h2 className="font-semibold text-base sm:text-lg text-[var(--text-primary)]">
-                    {isSupplier ? 'Assigned Orders & Delivery Fulfillment' : 'Direct & Sourcing Orders'}
+                    {isSupplier ? 'Orders' : 'Orders'}
                   </h2>
                   <div className="space-y-3">
                     {filteredProcurement.map((order) => {
@@ -485,43 +485,65 @@ export const OrdersPage = () => {
                               </span>
                             </div>
                             {!isPaid && order.payment_status === 'PAYMENT_INITIATED' ? (
-                              <div className="flex flex-wrap items-center gap-2">
-                                <button
-                                  type="button"
-                                  disabled={reconcilingOrderId === order.id}
-                                  onClick={() => reconcilePendingOrder(order)}
-                                  className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[#072a21] hover:opacity-90 transition inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
-                                >
-                                  <span>{reconcilingOrderId === order.id ? 'Checking Safepay…' : 'Verify Payment Status'}</span>
-                                </button>
-                                <Link
-                                  to={`/payment/return?order_id=${order.id}`}
-                                  className="miljor-btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
-                                >
-                                  <span>Check Status Page</span>
-                                </Link>
-                              </div>
+                              !isSupplier ? (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <button
+                                    type="button"
+                                    disabled={reconcilingOrderId === order.id}
+                                    onClick={() => reconcilePendingOrder(order)}
+                                    className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[#072a21] hover:opacity-90 transition inline-flex items-center gap-1.5 shadow-2xs cursor-pointer disabled:opacity-50"
+                                  >
+                                    <span>{reconcilingOrderId === order.id ? 'Checking Safepay…' : 'Verify Payment Status'}</span>
+                                  </button>
+                                  <Link
+                                    to={`/payment/return?order_id=${order.id}`}
+                                    className="miljor-btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                                  >
+                                    <span>Check Status Page</span>
+                                  </Link>
+                                </div>
+                              ) : (
+                                <span className="text-xs font-medium text-[var(--text-muted)]">
+                                  Awaiting Buyer Payment
+                                </span>
+                              )
                             ) : !isPaid && !['CANCELLED', 'EXPIRED'].includes(order.order_status) && order.payment_status !== 'PAYMENT_FAILED' ? (
-                              <Link
-                                to={`/checkout/${order.id}`}
-                                className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[var(--text-on-champagne)] hover:opacity-90 transition inline-flex items-center gap-1.5 shadow-2xs"
-                              >
-                                <span>Pay &amp; Confirm</span>
-                                <ArrowRight className="w-3.5 h-3.5" />
-                              </Link>
+                              !isSupplier ? (
+                                <Link
+                                  to={`/checkout/${order.id}`}
+                                  className="px-3.5 py-2 rounded-xl text-xs font-semibold bg-[var(--brand-accent)] text-[var(--text-on-champagne)] hover:opacity-90 transition inline-flex items-center gap-1.5 shadow-2xs"
+                                >
+                                  <span>Pay</span>
+                                  <ArrowRight className="w-3.5 h-3.5" />
+                                </Link>
+                              ) : (
+                                <span className="text-xs font-medium text-[var(--text-muted)]">
+                                  Awaiting Buyer Payment
+                                </span>
+                              )
                             ) : !isPaid ? (
                               <span className="text-xs font-medium text-[var(--text-muted)]">
-                                {order.order_status === 'CANCELLED' || order.payment_status === 'PAYMENT_FAILED' ? 'Expired / Cancelled' : formatFriendlyStatus(order.order_status)}
+                                {order.order_status === 'CANCELLED' || order.payment_status === 'PAYMENT_FAILED' ? 'Cancelled' : formatFriendlyStatus(order.order_status)}
                               </span>
                             ) : (
                               <div className="flex flex-wrap items-center gap-2">
-                                <Link
-                                  to={`/payment/return?order_id=${order.id}`}
-                                  className="miljor-btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
-                                >
-                                  <Receipt className="w-3.5 h-3.5" />
-                                  <span>View Receipt</span>
-                                </Link>
+                                {!isSupplier ? (
+                                  <Link
+                                    to={`/payment/return?order_id=${order.id}`}
+                                    className="miljor-btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                                  >
+                                    <Receipt className="w-3.5 h-3.5" />
+                                    <span>View Receipt</span>
+                                  </Link>
+                                ) : (
+                                  <Link
+                                    to="/supplier/payouts"
+                                    className="miljor-btn-outline px-3.5 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5"
+                                  >
+                                    <Receipt className="w-3.5 h-3.5" />
+                                    <span>View Settlement</span>
+                                  </Link>
+                                )}
                                 {isSupplier && nextSupplierMilestone(order.fulfillment_status) && (
                                   <>
                                     <button

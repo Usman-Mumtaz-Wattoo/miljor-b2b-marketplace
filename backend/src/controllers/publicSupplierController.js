@@ -6,20 +6,23 @@
 // =============================================================================
 const db = require('../config/db');
 const unifiedPoolDiscoveryService = require('../services/unifiedPoolDiscoveryService');
+const supplierReliabilityService = require('../services/supplierReliabilityService');
 
 class PublicSupplierController {
   // GET /api/v1/suppliers
   async listSuppliers(req, res) {
     try {
       const q = String(req.query?.q || '').trim().toLowerCase();
-      const verifiedOnly = String(req.query?.verified_only || '').toLowerCase() === 'true';
 
-      const conditions = ["u.role = 'SUPPLIER'"];
+      // Always enforce verified-only visibility server-side on the public directory.
+      // Client query parameters (e.g. verified_only=false) cannot bypass this restriction.
+      const conditions = [
+        "u.role = 'SUPPLIER'",
+        "sp.verification_status = 'VERIFIED'",
+        "COALESCE(u.verification_status, '') <> 'BLOCKED'",
+        "COALESCE(u.buyer_trust_status, '') <> 'SUSPENDED'"
+      ];
       const params = [];
-
-      if (verifiedOnly) {
-        conditions.push("sp.verification_status = 'VERIFIED'");
-      }
       if (q) {
         conditions.push(
           '(LOWER(COALESCE(u.business_name, u.full_name, \'\')) LIKE ? OR LOWER(COALESCE(sp.business_type, u.business_type, \'\')) LIKE ? OR LOWER(COALESCE(sp.lahore_service_area, u.area, \'\')) LIKE ? OR LOWER(COALESCE(sp.business_description, \'\')) LIKE ?)'
@@ -117,7 +120,11 @@ class PublicSupplierController {
           u.created_at
         FROM users u
         LEFT JOIN supplier_profiles sp ON sp.supplier_id = u.id
-        WHERE u.id = ? AND u.role = 'SUPPLIER'
+        WHERE u.id = ?
+          AND u.role = 'SUPPLIER'
+          AND sp.verification_status = 'VERIFIED'
+          AND COALESCE(u.verification_status, '') <> 'BLOCKED'
+          AND COALESCE(u.buyer_trust_status, '') <> 'SUSPENDED'
         LIMIT 1
         `,
         [supplierId]
@@ -180,10 +187,20 @@ class PublicSupplierController {
         console.warn('[PublicSupplierController:getSupplierProfile] pool discovery warning:', poolErr.message);
       }
 
+      const reliability = await supplierReliabilityService.getSupplierReliabilitySummary(
+        supplierId,
+        db,
+        { includeRecentEvents: false }
+      );
+
       return res.status(200).json({
         success: true,
         data: {
-          supplier,
+          supplier: {
+            ...supplier,
+            reliability
+          },
+          reliability,
           catalog: catalogRows,
           pools,
           serverTime

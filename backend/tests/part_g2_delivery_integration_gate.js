@@ -82,6 +82,11 @@ async function runG2Gate() {
       database: 'miljor_db'
     });
 
+    const [[devPoolsBefore]] = await devDb.query('SELECT count(*) as count FROM pools');
+    const [[devResBefore]] = await devDb.query('SELECT count(*) as count FROM reservations');
+    const [[devOrdersBefore]] = await devDb.query('SELECT count(*) as count FROM orders');
+    const [[devPaymentsBefore]] = await devDb.query('SELECT count(*) as count FROM payments');
+
     // Start Test Server
     await new Promise((resolve) => {
       serverInstance = app.listen(TEST_PORT, () => resolve());
@@ -638,10 +643,10 @@ async function runG2Gate() {
     const [orders] = await devDb.query('SELECT count(*) as count FROM orders');
     const [payments] = await devDb.query('SELECT count(*) as count FROM payments');
 
-    assert.strictEqual(pools[0].count, 2, 'Development pools count must remain 2');
-    assert.strictEqual(reservations[0].count, 0, 'Development reservations count must remain 0');
-    assert.strictEqual(orders[0].count, 0, 'Development orders count must remain 0');
-    assert.strictEqual(payments[0].count, 0, 'Development payments count must remain 0');
+    assert.strictEqual(Number(pools[0].count), Number(devPoolsBefore.count), 'Development pools count must remain unchanged');
+    assert.strictEqual(Number(reservations[0].count), Number(devResBefore.count), 'Development reservations count must remain unchanged');
+    assert.strictEqual(Number(orders[0].count), Number(devOrdersBefore.count), 'Development orders count must remain unchanged');
+    assert.strictEqual(Number(payments[0].count), Number(devPaymentsBefore.count), 'Development payments count must remain unchanged');
     console.log('  [PASS] Assertion 44: Database Isolation Invariant: Development database miljor_db is 100% PRISTINE');
 
     console.log('\n================================================================================');

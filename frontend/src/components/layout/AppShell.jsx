@@ -2,6 +2,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme, THEME_MODES } from '../../context/ThemeContext';
+import { fetchWithNavCache, getCachedValue } from '../../utils/navCache';
 import { Logo } from '../ui/Logo';
 import { Drawer } from '../ui/Drawer';
 import FLAGS from '../../config/featureFlags';
@@ -41,7 +42,7 @@ import {
  * - Responsive mobile drawer & bottom navigation bar
  */
 export const AppShell = ({ children }) => {
-  const [collapsed, setCollapsed] = useState(() => {
+  const [manualCollapsed, setManualCollapsed] = useState(() => {
     if (typeof window !== 'undefined') {
       try {
         const params = new URLSearchParams(window.location.search);
@@ -52,6 +53,29 @@ export const AppShell = ({ children }) => {
     }
     return false;
   });
+  // ZOOM-02: Auto-collapse desktop sidebar to the compact w-18 icon rail between 768px and 1023px
+  // (e.g. 150%-175% browser zoom on 1440px, 200% on 1920px) unless manually toggled by the user.
+  const [isNarrowDesktop, setIsNarrowDesktop] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(max-width: 1023px)').matches : false
+  );
+  const [userToggledSidebar, setUserToggledSidebar] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return undefined;
+    const mq = window.matchMedia('(max-width: 1023px)');
+    const onChange = (e) => {
+      setIsNarrowDesktop(e.matches);
+      setUserToggledSidebar(false);
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const collapsed = userToggledSidebar ? manualCollapsed : (manualCollapsed || isNarrowDesktop);
+  const setCollapsed = (next) => {
+    setUserToggledSidebar(true);
+    setManualCollapsed(next);
+  };
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(() => {
     if (typeof window !== 'undefined') {
       try {
@@ -104,26 +128,44 @@ export const AppShell = ({ children }) => {
   const [headerSearchQuery, setHeaderSearchQuery] = useState('');
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [mobileNotificationsOpen, setMobileNotificationsOpen] = useState(false);
-  const [notifications, setNotifications] = useState([]);
-  const [unreadCount, setUnreadCount] = useState(0);
+  const notifCacheKey = `notifications:${user?.id || 'anon'}`;
+  const cachedNotif = isAuthenticated && user?.id ? getCachedValue(notifCacheKey, 30000)?.data : null;
+  const [notifications, setNotifications] = useState(() => cachedNotif?.list || []);
+  const [unreadCount, setUnreadCount] = useState(() => cachedNotif?.unreadCount || 0);
   const [notificationsLoading, setNotificationsLoading] = useState(false);
   const [notificationsError, setNotificationsError] = useState('');
 
-  const loadNotifications = async () => {
+  const loadNotifications = async (force = false) => {
     if (!isAuthenticated) {
       setNotifications([]);
       setUnreadCount(0);
       setNotificationsError('');
       return;
     }
-    setNotificationsLoading(true);
+    const existing = !force ? getCachedValue(notifCacheKey, 30000) : null;
+    if (existing?.isFresh) {
+      setNotifications(existing.data.list);
+      setUnreadCount(existing.data.unreadCount);
+      return;
+    }
+    if (!existing?.data) setNotificationsLoading(true);
     setNotificationsError('');
     try {
-      const res = await apiClient.get('/notifications', { params: { limit: 20, offset: 0 } });
-      const data = res?.data?.data || {};
-      const list = Array.isArray(data.notifications) ? data.notifications : [];
-      setNotifications(list);
-      setUnreadCount(Number(data.unreadCount ?? list.filter((n) => !n.is_read).length));
+      const payload = await fetchWithNavCache(
+        notifCacheKey,
+        async () => {
+          const res = await apiClient.get('/notifications', { params: { limit: 20, offset: 0 } });
+          const data = res?.data?.data || {};
+          const list = Array.isArray(data.notifications) ? data.notifications : [];
+          return {
+            list,
+            unreadCount: Number(data.unreadCount ?? list.filter((n) => !n.is_read).length),
+          };
+        },
+        { ttlMs: 30000, force }
+      );
+      setNotifications(payload.list);
+      setUnreadCount(payload.unreadCount);
     } catch (err) {
       setNotificationsError(err.response?.data?.error?.message || 'Unable to load notifications.');
     } finally {
@@ -132,14 +174,14 @@ export const AppShell = ({ children }) => {
   };
 
   useEffect(() => {
-    loadNotifications();
+    loadNotifications(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAuthenticated, user?.id]);
 
   const markNotificationAsRead = async (notificationId) => {
     try {
       await apiClient.patch(`/notifications/${notificationId}/read`);
-      await loadNotifications();
+      await loadNotifications(true);
     } catch (err) {
       setNotificationsError(err.response?.data?.error?.message || 'Unable to update notification.');
     }
@@ -148,7 +190,7 @@ export const AppShell = ({ children }) => {
   const markAllAsRead = async () => {
     try {
       await apiClient.patch('/notifications/mark-all-read');
-      await loadNotifications();
+      await loadNotifications(true);
     } catch (err) {
       setNotificationsError(err.response?.data?.error?.message || 'Unable to mark notifications as read.');
     }
@@ -245,7 +287,7 @@ export const AppShell = ({ children }) => {
         { label: 'Admin Console', path: '/admin', icon: ShieldCheck, active: path === '/admin' || path === '/admin/dashboard' },
         { label: 'Supplier Verification', path: '/admin/verifications', icon: Users, active: is('/admin/verifications') || is('/admin/suppliers') },
         { label: 'Subscriptions', path: '/admin/subscriptions', icon: Building2, active: is('/admin/subscriptions') },
-        { label: 'Escrow & Payouts', path: '/admin/escrow', icon: ShieldCheck, active: is('/admin/escrow') },
+        { label: 'Escrow', path: '/admin/escrow', icon: ShieldCheck, active: is('/admin/escrow') },
         { label: 'Categories', path: '/admin/catalog/categories', icon: Tag, active: path === '/admin/catalog/categories' },
         { label: 'Product Families', path: '/admin/catalog/families', icon: Layers, active: path === '/admin/catalog/families' },
         { label: 'Catalog Requests', path: '/admin/catalog/requests', icon: ClipboardList, active: path === '/admin/catalog' || path === '/admin/catalog/requests' },
@@ -255,11 +297,11 @@ export const AppShell = ({ children }) => {
         { label: 'Dashboard', path: '/supplier/dashboard', icon: Home, active: is('/supplier/dashboard') },
         { label: 'My Catalog', path: '/supplier/catalog', icon: Package, active: location.pathname === '/supplier/catalog' },
         { label: 'Add Product', path: '/supplier/catalog/new', icon: Plus, active: is('/supplier/catalog/new') },
-        { label: 'Price & Offers', path: '/supplier/offers', icon: Tag, active: is('/supplier/offers') },
+        { label: 'Offers', path: '/supplier/offers', icon: Tag, active: is('/supplier/offers') },
         { label: 'Pool Management', path: '/supplier/pools', icon: Layers, active: is('/supplier/pools') },
-        { label: 'Orders & Fulfillment', path: '/orders', icon: Package, active: is('/orders') },
+        { label: 'Orders', path: '/orders', icon: Package, active: is('/orders') },
         { label: 'Sourcing Hub', path: '/procurement', icon: ClipboardList, active: is('/procurement') },
-        { label: 'Payouts & Earnings', path: '/supplier/payouts', icon: ShieldCheck, active: is('/supplier/payouts') },
+        { label: 'Payouts', path: '/supplier/payouts', icon: ShieldCheck, active: is('/supplier/payouts') },
         { label: 'Subscription', path: '/supplier/subscription', icon: Building2, active: is('/supplier/subscription') },
         { label: 'Business Profile', path: '/supplier/profile', icon: User, active: is('/supplier/profile') || is('/supplier/onboarding') },
       ]
@@ -275,14 +317,34 @@ export const AppShell = ({ children }) => {
           : []),
       ];
 
-  // Mobile bottom bar items matching reference phone mockup
-  const mobileBottomItems = [
-    ...(isAdmin ? [{label:'Admin',path:'/admin',icon:ShieldCheck,active:location.pathname.startsWith('/admin')}] : []),
-    { label: 'Home', path: '/', icon: Home, active: location.pathname === '/' },
-    { label: 'Pools', path: '/pools', icon: Layers, active: location.pathname === '/pools' },
-    { label: 'Orders', path: '/orders', icon: ClipboardList, active: location.pathname === '/orders' },
-    { label: 'Profile', path: isAuthenticated ? '/profile' : '/login', icon: User, active: location.pathname === '/login' || location.pathname === '/profile' },
-  ];
+  // Role-specific fixed mobile bottom navigation (authenticated users only; 4 shortcuts per role)
+  const mobileBottomItems = !isAuthenticated
+    ? []
+    : isAdmin
+    ? [
+        { label: 'Dashboard', path: '/admin', icon: ShieldCheck, active: path === '/admin' || path === '/admin/dashboard' },
+        { label: 'Approvals', path: '/admin/verifications', icon: Users, active: is('/admin/verifications') || is('/admin/suppliers') },
+        { label: 'Escrow', path: '/admin/escrow', icon: Building2, active: is('/admin/escrow') },
+        { label: 'Account', path: '/profile', icon: User, active: is('/profile') },
+      ]
+    : isSupplier
+    ? [
+        { label: 'Dashboard', path: '/supplier/dashboard', icon: Home, active: is('/supplier/dashboard') },
+        { label: 'My Pools', path: '/supplier/pools', icon: Layers, active: is('/supplier/pools') },
+        { label: 'Orders', path: '/orders', icon: Package, active: is('/orders') },
+        { label: 'Account', path: '/supplier/profile', icon: User, active: is('/supplier/profile') || is('/supplier/onboarding') },
+      ]
+    : [
+        { label: 'Home', path: '/', icon: Home, active: path === '/' },
+        { label: 'Pools', path: '/pools', icon: Layers, active: is('/pools') },
+        { label: 'Orders', path: '/orders', icon: ClipboardList, active: is('/orders') },
+        { label: 'Account', path: '/profile', icon: User, active: is('/profile') },
+      ];
+
+  const mobileBottomPaths = new Set(mobileBottomItems.map((item) => item.path));
+  const mobileDrawerNavItems = isAuthenticated
+    ? navItems.filter((item) => !mobileBottomPaths.has(item.path))
+    : navItems;
 
   return (
     <div
@@ -347,19 +409,19 @@ export const AppShell = ({ children }) => {
         </header>
       ) : (
         <header
-          className="md:hidden flex items-center justify-between px-4 py-2.5 border-b sticky top-0 z-40 backdrop-blur-md"
+          className="md:hidden h-14 flex items-center justify-between px-4 border-b sticky top-0 z-40 backdrop-blur-md"
           style={{
             backgroundColor: 'var(--bg-surface)',
             borderColor: 'var(--border-subtle)',
           }}
         >
-          {/* Ribbon-M Monogram acts as the mobile navigation drawer trigger */}
+          {/* Approved Ribbon-M Monogram Logo is the sole trigger for mobile navigation drawer */}
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(!mobileDrawerOpen)}
             aria-label={mobileDrawerOpen ? 'Close navigation drawer' : 'Open navigation drawer'}
             aria-expanded={mobileDrawerOpen}
-            className="flex items-center justify-center p-1 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-accent)] cursor-pointer"
+            className="flex items-center justify-center p-1 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-accent)] cursor-pointer transition-opacity hover:opacity-90"
           >
             <Logo size="sm" />
           </button>
@@ -1197,7 +1259,7 @@ export const AppShell = ({ children }) => {
         </div>
 
         {/* Page Children */}
-        <main className="flex-1 overflow-x-hidden">
+        <main className={`flex-1 overflow-x-hidden ${isAuthenticated ? 'pb-20 md:pb-0' : ''}`}>
           {children}
         </main>
       </div>
@@ -1232,7 +1294,7 @@ export const AppShell = ({ children }) => {
 
             {/* Navigation Routes — High Contrast in Light & Dark Themes */}
             <nav className="flex flex-col space-y-1.5" aria-label="Mobile Navigation">
-              {navItems.map((item) => {
+              {mobileDrawerNavItems.map((item) => {
                 const Icon = item.icon;
                 return (
                   <Link
@@ -1347,7 +1409,7 @@ export const AppShell = ({ children }) => {
           </div>
 
           {/* Drawer Footer: Auth Actions */}
-          <div className="pt-4 border-t mt-6 space-y-3" style={{ borderColor: 'var(--border-subtle)' }}>
+          <div className="pt-4 border-t mt-6 space-y-2.5" style={{ borderColor: 'var(--border-subtle)' }}>
             {isAuthenticated ? (
               <button
                 onClick={handleSignOut}
@@ -1386,46 +1448,50 @@ export const AppShell = ({ children }) => {
       </Drawer>
 
       {/* =========================================================================
-          5. MOBILE BOTTOM NAVIGATION BAR — High Contrast Icons & Labels
+          5. MOBILE BOTTOM NAVIGATION BAR — Role-Specific (Authenticated Only)
           ========================================================================= */}
-      <nav
-        className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-md flex items-center justify-around py-2 px-1"
-        style={{
-          backgroundColor: 'var(--bg-surface)',
-          borderColor: 'var(--border-subtle)',
-          boxShadow: '0 -4px 16px rgba(0, 0, 0, 0.08)',
-        }}
-        aria-label="Mobile Bottom Navigation"
-      >
-        {mobileBottomItems.map((item) => {
-          const Icon = item.icon;
-          const isCurrent = item.active;
+      {isAuthenticated && mobileBottomItems.length > 0 && (
+        <nav
+          className="md:hidden fixed bottom-0 left-0 right-0 z-40 border-t backdrop-blur-md flex items-center justify-around pt-1.5 pb-[max(0.5rem,env(safe-area-inset-bottom))] px-2"
+          style={{
+            backgroundColor: 'var(--bg-surface)',
+            borderColor: 'var(--border-subtle)',
+            boxShadow: '0 -4px 16px rgba(0, 0, 0, 0.08)',
+          }}
+          aria-label="Mobile Bottom Navigation"
+        >
+          {mobileBottomItems.map((item) => {
+            const Icon = item.icon;
+            const isCurrent = item.active;
 
-          return (
-            <Link
-              key={item.label}
-              to={item.disabled ? '#' : item.path}
-              className={`flex flex-col items-center justify-center min-w-[56px] py-1 text-[11px] font-sans transition-colors ${
-                item.disabled ? 'opacity-40 cursor-default' : ''
-              }`}
-              style={{
-                color: isCurrent ? 'var(--brand-accent)' : 'var(--text-secondary)',
-              }}
-            >
-              <Icon
-                className={`w-4 h-4 mb-0.5 ${
-                  isCurrent
-                    ? 'text-emerald-800 dark:text-champagne stroke-[2.2]'
-                    : 'text-stone-700 dark:text-stone-300'
+            return (
+              <Link
+                key={item.label}
+                to={item.disabled ? '#' : item.path}
+                aria-current={isCurrent ? 'page' : undefined}
+                className={`flex flex-col items-center justify-center min-w-[60px] px-2 py-1 rounded-xl text-[11px] font-sans transition-colors ${
+                  item.disabled ? 'opacity-40 cursor-default' : ''
                 }`}
-              />
-              <span className={isCurrent ? 'font-bold' : 'font-medium'} style={{ color: isCurrent ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
-                {item.label}
-              </span>
-            </Link>
-          );
-        })}
-      </nav>
+                style={{
+                  backgroundColor: isCurrent ? 'var(--bg-sidebar-active)' : 'transparent',
+                  color: isCurrent ? 'var(--brand-accent)' : 'var(--text-secondary)',
+                }}
+              >
+                <Icon
+                  className={`w-4 h-4 mb-0.5 ${
+                    isCurrent
+                      ? 'text-emerald-800 dark:text-champagne stroke-[2.2]'
+                      : 'text-stone-700 dark:text-stone-300'
+                  }`}
+                />
+                <span className={isCurrent ? 'font-bold' : 'font-medium'} style={{ color: isCurrent ? 'var(--text-primary)' : 'var(--text-secondary)' }}>
+                  {item.label}
+                </span>
+              </Link>
+            );
+          })}
+        </nav>
+      )}
     </div>
   );
 };

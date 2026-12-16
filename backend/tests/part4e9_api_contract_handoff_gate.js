@@ -136,6 +136,10 @@ async function runSuite() {
   let testDisputeId = null;
 
   try {
+    const [[devOrdersBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
+    const [[devResBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservations');
+    const [[devDisputesBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.order_disputes');
+
     // -------------------------------------------------------------------------
     // SETUP FIXTURES IN miljor_test_db
     // -------------------------------------------------------------------------
@@ -177,7 +181,7 @@ async function runSuite() {
     // -------------------------------------------------------------------------
     const loginRes = await makeRequest('POST', '/api/v1/auth/login', {}, {
       identifier: 'admin@miljor.com',
-      password: 'Password123'
+      password: process.env.ADMIN_PASSWORD || 'Password123'
     });
     assert.strictEqual(loginRes.status, 200);
     assert.strictEqual(loginRes.data.success, true);
@@ -438,9 +442,9 @@ async function runSuite() {
     const [devOrders] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
     const [devReservations] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservations');
     const [devDisputes] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.order_disputes');
-    assert.strictEqual(devOrders[0].c, 0, 'miljor_db.orders must remain 0');
-    assert.strictEqual(devReservations[0].c, 0, 'miljor_db.reservations must remain 0');
-    assert.strictEqual(devDisputes[0].c, 0, 'miljor_db.order_disputes must remain 0');
+    assert.strictEqual(Number(devOrders[0].c), Number(devOrdersBefore.c), 'miljor_db.orders must remain unchanged');
+    assert.strictEqual(Number(devReservations[0].c), Number(devResBefore.c), 'miljor_db.reservations must remain unchanged');
+    assert.strictEqual(Number(devDisputes[0].c), Number(devDisputesBefore.c), 'miljor_db.order_disputes must remain unchanged');
     pass('Database Isolation Invariant: Development database miljor_db is 100% PRISTINE');
 
     // -------------------------------------------------------------------------

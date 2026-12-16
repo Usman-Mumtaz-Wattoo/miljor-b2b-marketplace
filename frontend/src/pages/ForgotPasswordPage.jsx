@@ -9,8 +9,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { authApi } from '../api/auth';
 import { useAuthAppearance } from '../context/AuthAppearanceContext';
-import { AuthAppearanceControl } from '../components/auth/AuthAppearanceControl';
-import { AuthHeroPanel } from '../components/auth/AuthHeroPanel';
+import { AuthPageShell } from '../components/auth/AuthPageShell';
 import { PasswordField } from '../components/auth/PasswordField';
 import { Logo } from '../components/ui/Logo';
 import { Button } from '../components/ui/Button';
@@ -684,59 +683,14 @@ export const ForgotPasswordPage = () => {
   );
 
   return (
-    <div
-      className="min-h-[calc(100vh-4.5rem)] flex items-center justify-center py-2 sm:py-3 lg:py-4 px-3 sm:px-4 transition-colors duration-300 relative overflow-hidden"
-      style={{ background: 'var(--bg-auth)' }}
+    <AuthPageShell
+      pageType="forgot-password"
+      preferences={preferences}
+      desktopMaxWidthClass="lg:max-w-[clamp(44rem,66vw,140rem)]"
+      formMinHeightClass="lg:min-h-[380px]"
     >
-      {/* Preserved Appearance Customizer Control (Hidden from view to prevent clutter) */}
-      <div className="hidden" aria-hidden="true">
-        <AuthAppearanceControl />
-      </div>
-
-      {/* ORIGINAL LAYOUT MODE (Reversible single-card center presentation) */}
-      {preferences.layoutStyle === 'original' ? (
-        <div
-          className="w-full max-w-md p-5 sm:p-6 rounded-3xl auth-box-enhanced miljor-fade-up relative z-10 shadow-xl my-auto border"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-          }}
-        >
-          {renderFormContent()}
-        </div>
-      ) : (
-        /* ENHANCED SPLIT LUXURY LAYOUT */
-        <div
-          className={`w-full ${
-            preferences.showBrandPanel ? 'max-w-4xl' : 'max-w-md'
-          } rounded-3xl auth-box-enhanced miljor-fade-up shadow-2xl relative z-10 overflow-hidden transition-all duration-300 my-auto`}
-        >
-          <div className={`grid ${preferences.showBrandPanel ? 'grid-cols-1 lg:grid-cols-12' : 'grid-cols-1'}`}>
-            {/* Left Dedicated Recovery Hero Panel */}
-            {preferences.showBrandPanel && (
-              <AuthHeroPanel
-                pageType="forgot-password"
-                showBackgroundImage={preferences.showBackgroundImage}
-                className="lg:col-span-5 min-h-[240px] lg:min-h-[400px]"
-              />
-            )}
-
-            {/* Right Form Panel */}
-            <div
-              className={`${
-                preferences.showBrandPanel ? 'lg:col-span-7' : 'col-span-1'
-              } p-4 sm:p-5 lg:p-6 flex flex-col justify-center min-h-[380px]`}
-              style={{
-                background: 'var(--bg-auth-form)',
-                boxShadow: 'var(--shadow-auth-form)',
-              }}
-            >
-              {renderFormContent()}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+      {renderFormContent()}
+    </AuthPageShell>
   );
 };
 

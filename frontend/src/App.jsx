@@ -1,5 +1,5 @@
-import React, { Suspense, lazy } from 'react';
-import { BrowserRouter, Routes, Route, Navigate, Link, useLocation } from 'react-router-dom';
+import React, { Suspense, lazy, useEffect } from 'react';
+import { BrowserRouter, Routes, Route, Navigate, Link, useLocation, useNavigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider, useTheme } from './context/ThemeContext';
 import { AuthAppearanceProvider } from './context/AuthAppearanceContext';
@@ -7,7 +7,6 @@ import { Navbar } from './components/Navbar';
 import { ErrorBoundary } from './components/ui/ErrorBoundary';
 import { ProtectedRoute, ADMIN_ROLES } from './components/auth/ProtectedRoute';
 import { PremiumMotion } from './components/motion/PremiumMotion';
-import { OpeningTreatment } from './components/ui/OpeningTreatment';
 import { Logo } from './components/ui/Logo';
 import { LandingPage } from './pages/LandingPage';
 import { AuthenticatedHomePage } from './pages/AuthenticatedHomePage';
@@ -51,14 +50,64 @@ function RouteFallback() {
 const CURRENT_YEAR = new Date().getFullYear();
 
 function AppContent() {
-  const { loading: authLoading, isAuthenticated } = useAuth();
+  const { loading: authLoading, isAuthenticated, user } = useAuth();
   const { isDark } = useTheme();
   const location = useLocation();
+  const navigate = useNavigate();
 
-  // If initial authentication hydration is pending, show minimal non-blocking monogram treatment
-  if (authLoading) {
-    return <OpeningTreatment />;
-  }
+  // Preload core lazy route chunks in idle time so SPA navigation never flashes RouteFallback
+  useEffect(() => {
+    if (authLoading) return undefined;
+    const role = user?.role;
+    const preload = () => {
+      import('./pages/PoolsPage');
+      import('./pages/SuppliersDirectoryPage');
+      import('./pages/SupplierPublicProfilePage');
+      if (isAuthenticated) {
+        import('./pages/OrdersPage');
+        import('./pages/RfqPage');
+        import('./pages/ProfilePage');
+        if (role === 'SUPPLIER') {
+          import('./pages/SupplierDashboardPage');
+          import('./pages/SupplierPoolsPage');
+          import('./pages/SupplierCatalogPage');
+          import('./pages/SupplierProfilePage');
+          import('./pages/SupplierPayoutsPage');
+          import('./pages/SupplierSubscriptionPage');
+        } else if (ADMIN_ROLES.includes(role)) {
+          import('./pages/AdminDashboardPage');
+          import('./pages/AdminVerificationPage');
+          import('./pages/AdminSubscriptionsPage');
+          import('./pages/AdminEscrowPage');
+          import('./pages/AdminCatalogPage');
+        }
+      }
+    };
+    const id = typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function'
+      ? window.requestIdleCallback(preload, { timeout: 1200 })
+      : setTimeout(preload, 500);
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.cancelIdleCallback === 'function') {
+        window.cancelIdleCallback(id);
+      } else {
+        clearTimeout(id);
+      }
+    };
+  }, [authLoading, isAuthenticated, user?.role]);
+
+  // Option A: Redirect existing unverified Buyer sessions cleanly to /verify-email without loops
+  useEffect(() => {
+    const onEmailNotVerified = (event) => {
+      if (location.pathname === '/verify-email') return;
+      const email = event?.detail?.email || '';
+      navigate('/verify-email', {
+        state: { email, from: location },
+        replace: true
+      });
+    };
+    window.addEventListener('miljor:email-not-verified', onEmailNotVerified);
+    return () => window.removeEventListener('miljor:email-not-verified', onEmailNotVerified);
+  }, [location, navigate]);
 
   // Showcase (/), marketplace (/pools), orders (/orders), checkout (/checkout), payment (/payment), profile (/profile), supplier (/supplier), and admin (/admin) use the responsive AppShell layout with sidebar.
   // Auth routes (/login, /register, /verify-email, /forgot-password) use the clean standalone Navbar.
@@ -85,8 +134,8 @@ function AppContent() {
           <Route path="/suppliers/:id" element={<SupplierPublicProfilePage />} />
           <Route path="/orders" element={<ProtectedRoute allowedRoles={['BUYER', 'SUPPLIER']}><OrdersPage /></ProtectedRoute>} />
           <Route path="/checkout/:orderId" element={<ProtectedRoute allowedRoles={['BUYER']}><CheckoutPage /></ProtectedRoute>} />
-          <Route path="/payment/return" element={<ProtectedRoute allowedRoles={['BUYER']}><PaymentReturnPage /></ProtectedRoute>} />
-          <Route path="/payment/cancelled" element={<ProtectedRoute allowedRoles={['BUYER']}><PaymentReturnPage /></ProtectedRoute>} />
+          <Route path="/payment/return" element={<PaymentReturnPage />} />
+          <Route path="/payment/cancelled" element={<PaymentReturnPage />} />
           <Route path="/profile" element={<ProtectedRoute><ProfilePage /></ProtectedRoute>} />
           <Route path="/flash-pools" element={<Navigate to="/pools?type=FLASH" replace />} />
           <Route path="/procurement" element={<ProtectedRoute allowedRoles={['BUYER', 'SUPPLIER']}><RfqPage /></ProtectedRoute>} />

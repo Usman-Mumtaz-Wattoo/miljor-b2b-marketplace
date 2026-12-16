@@ -14,15 +14,23 @@ class CatalogController {
   // ---------------------------------------------------------------------------
   _handleError(res, err, contextLabel) {
     const status = err.status || err.statusCode || 500;
-    const code = err.code || 'SERVER_ERROR';
-    if (status >= 500) {
-      console.error(`[CatalogController:${contextLabel}]`, err);
+    const isServerError = status >= 500;
+    const code = isServerError ? 'SERVER_ERROR' : (err.code || 'CATALOG_ERROR');
+    if (isServerError) {
+      console.error(`[CatalogController:${contextLabel}]`, {
+        code: err.code || 'SERVER_ERROR',
+        errno: err.errno || null,
+        sqlState: err.sqlState || null,
+        message: err.message
+      });
     }
     const payload = {
       success: false,
       error: {
         code,
-        message: err.message || 'An unexpected catalog error occurred.'
+        message: isServerError
+          ? 'An unexpected catalog error occurred. Please try again.'
+          : (err.message || 'Invalid catalog request.')
       }
     };
     if (err.subcode) payload.error.subcode = err.subcode;
@@ -369,20 +377,37 @@ class CatalogController {
         });
       }
       const db = require('../config/db');
-      const [[usage]] = await db.query(
-        'SELECT COUNT(*) AS family_count FROM product_families WHERE category_id = ?',
+      const [[familyUsage]] = await db.query(
+        'SELECT COUNT(*) AS family_count FROM catalog_product_families WHERE category_id = ?',
         [id]
       );
-      if (Number(usage.family_count) > 0) {
+      const [[specUsage]] = await db.query(
+        'SELECT COUNT(*) AS spec_count FROM product_specifications WHERE category_id = ?',
+        [id]
+      );
+      if (Number(familyUsage.family_count) > 0 || Number(specUsage.spec_count) > 0) {
         return res.status(409).json({
           success: false,
           error: {
             code: 'CATEGORY_IN_USE',
-            message: 'Cannot delete a category that has product families. Archive it instead.'
+            message: 'Cannot delete a category that has product families or specifications. Archive it instead.'
           }
         });
       }
-      await db.query('DELETE FROM product_categories WHERE id = ?', [id]);
+      try {
+        await db.query('DELETE FROM catalog_categories WHERE id = ?', [id]);
+      } catch (delErr) {
+        if (delErr && delErr.code === 'ER_ROW_IS_REFERENCED_2') {
+          return res.status(409).json({
+            success: false,
+            error: {
+              code: 'CATEGORY_IN_USE',
+              message: 'Cannot delete a category that is still referenced by catalog records. Archive it instead.'
+            }
+          });
+        }
+        throw delErr;
+      }
       return res.status(200).json({
         success: true,
         message: 'Catalog category deleted.'
@@ -512,7 +537,20 @@ class CatalogController {
           }
         });
       }
-      await db.query('DELETE FROM product_families WHERE id = ?', [id]);
+      try {
+        await db.query('DELETE FROM catalog_product_families WHERE id = ?', [id]);
+      } catch (delErr) {
+        if (delErr && delErr.code === 'ER_ROW_IS_REFERENCED_2') {
+          return res.status(409).json({
+            success: false,
+            error: {
+              code: 'FAMILY_IN_USE',
+              message: 'Cannot delete a family referenced by products, SKUs, or requests. Archive it instead.'
+            }
+          });
+        }
+        throw delErr;
+      }
       return res.status(200).json({
         success: true,
         message: 'Product family deleted.'
@@ -952,11 +990,22 @@ class CatalogController {
           error: { code: 'PRODUCT_NOT_DELETABLE', message: 'Published active products cannot be deleted. Archive it first.' }
         });
       }
-      const [[skuCount]] = await db.query('SELECT COUNT(*) AS cnt FROM supplier_skus WHERE supplier_product_id = ?', [id]);
-      if (Number(skuCount?.cnt || 0) > 0) {
+      const [[skuStats]] = await db.query(
+        `SELECT COUNT(*) AS cnt,
+                SUM(CASE WHEN status <> 'DRAFT' THEN 1 ELSE 0 END) AS non_draft_cnt
+         FROM supplier_skus WHERE supplier_product_id = ?`,
+        [id]
+      );
+      if (Number(skuStats?.cnt || 0) > 0) {
+        const hasHistoricalSkus = Number(skuStats?.non_draft_cnt || 0) > 0;
         return res.status(409).json({
           success: false,
-          error: { code: 'PRODUCT_HAS_SKUS', message: 'Delete or archive its pack sizes first before deleting this product.' }
+          error: {
+            code: 'PRODUCT_HAS_SKUS',
+            message: hasHistoricalSkus
+              ? 'This product has published or archived pack sizes with catalog history and cannot be permanently deleted. Keep the product archived instead.'
+              : 'Delete its draft pack sizes first before deleting this product.'
+          }
         });
       }
       await db.query('DELETE FROM supplier_products WHERE id = ?', [id]);

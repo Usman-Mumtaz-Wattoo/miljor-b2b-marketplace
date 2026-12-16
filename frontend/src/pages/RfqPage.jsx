@@ -31,6 +31,7 @@ import apiClient from '../api/client';
 import { geoApi } from '../api/geo';
 import { deliveryApi } from '../api/delivery';
 import { RecurringCycleControls } from '../components/procurement/RecurringCycleControls';
+import { toLocalDateTimeInput, serializeLocalDeadlineToIso } from '../utils/procurementDeadline';
 
 export const RfqPage = () => {
   const { user, token } = useAuth();
@@ -169,13 +170,7 @@ export const RfqPage = () => {
     return [...new Set(listed)].filter(x => ['kg','g','l','ml','bag','tin','carton','sack','pack'].includes(x));
   };
   const newRequestKey = () => `buyer-${crypto.randomUUID()}`;
-  const toLocalInput = value => {
-    if (!value) return '';
-    const date = new Date(value);
-    if (!Number.isFinite(date.getTime())) return '';
-    const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
-    return local.toISOString().slice(0, 16);
-  };
+  const toLocalInput = toLocalDateTimeInput;
 
   useEffect(() => {
     if (!token || user?.role !== 'BUYER') return;
@@ -212,16 +207,19 @@ export const RfqPage = () => {
   }, [token, user?.role]);
 
   const refreshRequests = async () => {
-    const [activeRes, archRes] = await Promise.all([
-      fetch(buildApiUrl('/procurement/requests'), { headers: { Authorization: `Bearer ${token}` } }),
-      fetch(buildApiUrl('/procurement/requests?archived=true'), { headers: { Authorization: `Bearer ${token}` } }),
-    ]);
-    const body = await activeRes.json();
-    const archBody = await archRes.json().catch(() => ({}));
-    if (!activeRes.ok) throw Error(body.error?.message || 'Could not refresh requests');
-    setSavedRequests(body.data?.requests || []);
-    setArchivedRequests(archBody.data?.requests || []);
-    setLegacyRequests((body.data?.legacy_requests || []).filter(x => !x.already_converted));
+    try {
+      const [activeRes, archRes] = await Promise.all([
+        apiClient.get('/procurement/requests'),
+        apiClient.get('/procurement/requests', { params: { archived: true } }).catch(() => ({ data: {} })),
+      ]);
+      const body = activeRes.data || {};
+      const archBody = archRes.data || {};
+      setSavedRequests(body.data?.requests || []);
+      setArchivedRequests(archBody.data?.requests || []);
+      setLegacyRequests((body.data?.legacy_requests || []).filter(x => !x.already_converted));
+    } catch (err) {
+      throw Error(err.response?.data?.error?.message || err.message || 'Could not refresh requests');
+    }
   };
 
   const reviewLegacyRequest = legacy => {
@@ -250,14 +248,9 @@ export const RfqPage = () => {
       const joinDate = buyerMode === 'COLLECTIVE' && joinDeadline
         ? new Date(joinDeadline).toISOString()
         : null;
-      const res = await fetch(buildApiUrl(`/procurement/legacy-requests/${convertingLegacy.id}/convert`), {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'X-Idempotency-Key': `legacy-convert-${convertingLegacy.id}-${crypto.randomUUID()}`
-        },
-        body: JSON.stringify({
+      const { data: body } = await apiClient.post(
+        `/procurement/legacy-requests/${convertingLegacy.id}/convert`,
+        {
           confirm_conversion: true,
           ownership: buyerMode,
           frequency: purchaseCadence,
@@ -269,15 +262,18 @@ export const RfqPage = () => {
           unit: item.unit,
           requirements: item.requirements,
           notes: convertingLegacy.notes || undefined
-        })
-      });
-      const body = await res.json();
-      if (!res.ok) throw Error(body.error?.message || 'Could not convert legacy request');
+        },
+        {
+          headers: {
+            'X-Idempotency-Key': `legacy-convert-${convertingLegacy.id}-${crypto.randomUUID()}`
+          }
+        }
+      );
       setConvertingLegacy(null);
       await refreshRequests();
       toast.success(`Converted ${convertingLegacy.request_code} to Smart Hub draft ${body.data?.request?.request_code || ''}`);
     } catch (err) {
-      setShoppingError(err.message);
+      setShoppingError(err.response?.data?.error?.message || err.message || 'Could not convert legacy request');
     } finally {
       setShoppingBusy(false);
     }
@@ -287,11 +283,7 @@ export const RfqPage = () => {
     setShoppingBusy(true);
     setShoppingError('');
     try {
-      const response = await fetch(buildApiUrl(`/procurement/requests/${requestId}`), {
-        headers: {Authorization: `Bearer ${token}`}
-      });
-      const body = await response.json();
-      if (!response.ok) throw Error(body.error?.message || 'Could not open request');
+      const { data: body } = await apiClient.get(`/procurement/requests/${requestId}`);
       const request = body.data.request;
       if (request.status !== 'DRAFT') throw Error('Published requests cannot be edited');
       setActiveRequest(request);
@@ -312,13 +304,19 @@ export const RfqPage = () => {
       setJoinDeadline(toLocalInput(request.join_deadline));
       setBuyerTab('create');
     } catch (error) {
-      setShoppingError(error.message);
-      toast.error(error.message);
+      const msg = error.response?.data?.error?.message || error.message || 'Could not save shopping list';
+      setShoppingError(msg);
+      toast.error(msg);
     } finally { setShoppingBusy(false); }
   };
 
   const submitShoppingList = async publish => {
-    if (!token) return;
+    if (!token) {
+      const msg = 'Your session is not active or is still refreshing. Please sign in again and retry.';
+      setShoppingError(msg);
+      toast.error(msg);
+      return;
+    }
     setShoppingError('');
     setShoppingBusy(true);
     try {
@@ -338,9 +336,9 @@ export const RfqPage = () => {
         ...(singleItemTarget ? { target_price_pkr: singleItemTarget } : {}),
         ...(itemTargetNotes ? { notes: itemTargetNotes } : {}),
         ...(requiredDeliveryDate ? { required_delivery_date: requiredDeliveryDate } : {}),
-        quote_deadline: quoteDeadline ? new Date(quoteDeadline).toISOString() : null,
-        join_deadline: buyerMode==='COLLECTIVE' && joinDeadline
-          ? new Date(joinDeadline).toISOString() : null,
+        quote_deadline: serializeLocalDeadlineToIso(quoteDeadline, 'quotation closing date and time'),
+        join_deadline: buyerMode==='COLLECTIVE'
+          ? serializeLocalDeadlineToIso(joinDeadline, 'group join deadline') : null,
         items: shoppingList.map(item => ({
           family_id: Number(item.family_id),
           quantity: item.quantity,
@@ -351,37 +349,28 @@ export const RfqPage = () => {
         }))
       };
       const editing = Boolean(activeRequest);
-      const url = editing
-        ? buildApiUrl(`/procurement/requests/${activeRequest.id}`)
-        : buildApiUrl('/procurement/requests');
-      const response = await fetch(url, {
-        method: editing ? 'PATCH' : 'POST',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          'Content-Type': 'application/json',
-          'X-Idempotency-Key': newRequestKey()
-        },
-        body: JSON.stringify(editing ? {...payload, version_number: activeRequest.version_number} : payload)
+      const requestPath = editing
+        ? `/procurement/requests/${activeRequest.id}`
+        : '/procurement/requests';
+      const { data: body } = await apiClient.request({
+        url: requestPath,
+        method: editing ? 'patch' : 'post',
+        headers: { 'X-Idempotency-Key': newRequestKey() },
+        data: editing ? { ...payload, version_number: activeRequest.version_number } : payload
       });
-      const body = await response.json();
-      if (!response.ok) throw Error(body.error?.message || 'Could not save shopping list');
       let saved = body.data.request;
       if (publish) {
-        const published = await fetch(buildApiUrl(`/procurement/requests/${saved.id}/publish`), {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${token}`,
-            'Content-Type': 'application/json',
-            'X-Idempotency-Key': newRequestKey()
-          },
-          body: JSON.stringify({version_number: saved.version_number})
-        });
-        const result = await published.json();
-        if (!published.ok) {
+        try {
+          const { data: result } = await apiClient.post(
+            `/procurement/requests/${saved.id}/publish`,
+            { version_number: saved.version_number },
+            { headers: { 'X-Idempotency-Key': newRequestKey() } }
+          );
+          saved = result.data.request;
+        } catch (pubErr) {
           setActiveRequest(saved);
-          throw Error(result.error?.message || 'Saved as draft; publication failed');
+          throw Error(pubErr.response?.data?.error?.message || pubErr.message || 'Saved as draft; publication failed');
         }
-        saved = result.data.request;
       }
       setActiveRequest(publish ? null : saved);
       if (publish) {
@@ -395,24 +384,20 @@ export const RfqPage = () => {
       if (publish) setBuyerTab('requests');
       toast.success(publish ? 'Shopping list published. Eligible suppliers can now discover and quote.' : 'Shopping list draft saved');
     } catch (error) {
-      setShoppingError(error.message);
-      toast.error(error.message);
+      const msg = error.response?.data?.error?.message || error.message || 'Could not save shopping list';
+      setShoppingError(msg);
+      toast.error(msg);
     } finally { setShoppingBusy(false); }
   };
 
   const closeShoppingRequest = async (request) => {
     try {
       setShoppingBusy(true);
-      const response = await fetch(buildApiUrl(`/procurement/requests/${request.id}/close`), {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const result = await response.json();
-      if (!response.ok) throw Error(result.error?.message || 'Could not close request');
+      await apiClient.post(`/procurement/requests/${request.id}/close`);
       await refreshRequests();
       toast.success('Request closed');
     } catch (error) {
-      toast.error(error.message);
+      toast.error(error.response?.data?.error?.message || error.message || 'Could not close request');
     } finally {
       setShoppingBusy(false);
     }
@@ -421,16 +406,11 @@ export const RfqPage = () => {
   const archiveShoppingRequest = async (request) => {
     try {
       setShoppingBusy(true);
-      const response = await fetch(buildApiUrl(`/procurement/requests/${request.id}/archive`), {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const result = await response.json();
-      if (!response.ok) throw Error(result.error?.message || 'Could not archive request');
+      await apiClient.post(`/procurement/requests/${request.id}/archive`);
       await refreshRequests();
       toast.success('Request moved to Archived');
     } catch (error) {
-      toast.error(error.message);
+      toast.error(error.response?.data?.error?.message || error.message || 'Could not archive request');
     } finally {
       setShoppingBusy(false);
     }
@@ -439,16 +419,11 @@ export const RfqPage = () => {
   const restoreShoppingRequest = async (request) => {
     try {
       setShoppingBusy(true);
-      const response = await fetch(buildApiUrl(`/procurement/requests/${request.id}/restore`), {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const result = await response.json();
-      if (!response.ok) throw Error(result.error?.message || 'Could not restore request');
+      await apiClient.post(`/procurement/requests/${request.id}/restore`);
       await refreshRequests();
       toast.success('Request restored');
     } catch (error) {
-      toast.error(error.message);
+      toast.error(error.response?.data?.error?.message || error.message || 'Could not restore request');
     } finally {
       setShoppingBusy(false);
     }
@@ -458,12 +433,7 @@ export const RfqPage = () => {
     try {
       setShoppingBusy(true);
       setShoppingError('');
-      const response = await fetch(buildApiUrl(`/procurement/requests/${request.id}`), {
-        method: 'DELETE',
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const result = await response.json();
-      if (!response.ok) throw Error(result.error?.message || 'Could not delete request');
+      await apiClient.delete(`/procurement/requests/${request.id}`);
       setSavedRequests((prev) => prev.filter((item) => item.id !== request.id));
       if (activeRequest?.id === request.id) {
         setActiveRequest(null);
@@ -473,9 +443,9 @@ export const RfqPage = () => {
       }
       toast.success('Request deleted');
     } catch (error) {
-      setShoppingError(error.message);
-      toast.error(error.message);
-      toast.error(error.message);
+      const msg = error.response?.data?.error?.message || error.message || 'Could not delete request';
+      setShoppingError(msg);
+      toast.error(msg);
     } finally {
       setShoppingBusy(false);
     }
@@ -544,10 +514,6 @@ export const RfqPage = () => {
       setSupplierInbox(result.invitations || []);
     }catch(err){toast.error(err.message);}
   };
-
-  useEffect(()=>{
-    if(token && user?.role==='SUPPLIER')refreshSupplierInbox();
-  },[token,user?.role]);
 
   const respondInvitation = async (invitationId, decision) => {
     setMatchingBusy(true);
@@ -743,9 +709,6 @@ export const RfqPage = () => {
     }catch(error){setShoppingError(error.message);}
     finally{setQuoteBusy(false);}
   };
-  useEffect(()=>{
-    if(token&&user?.role==='SUPPLIER')refreshSupplierCounteroffers();
-  },[token,user?.role]);
 
   const updateQuoteDraft = (invitationId,patch) => {
     setSupplierQuoteDrafts(old=>({
@@ -786,13 +749,6 @@ export const RfqPage = () => {
     }catch(error){toast.error(error.message);}
     finally{setQuoteBusy(false);}
   };
-
-  useEffect(()=>{
-    if(token && user?.role==='SUPPLIER'){
-      refreshMySmartQuotes().catch(error=>toast.error(error.message));
-      refreshSupplierCounteroffers().catch(error=>toast.error(error.message));
-    }
-  },[token,user?.role]);
 
   const refreshProcurementModes = async () => {
     if(!token||user?.role!=='BUYER')return;
@@ -972,9 +928,14 @@ export const RfqPage = () => {
     if(!awardConsent||!awardPreview||awardAddress.trim().length<8)return;
     setShoppingBusy(true);setShoppingError('');
     try{
-      const recoveredResponse=await fetch(buildApiUrl(`/procurement/requests/${compareRequestId}/award`),{headers:{Authorization:`Bearer ${token}`}});
-      if(recoveredResponse.ok){const recovered=await recoveredResponse.json();if(recovered.data?.award?.orders?.length){navigate('/orders');return;}}
-      else if(recoveredResponse.status!==404)throw Error('Unable to confirm whether an award already exists. Refresh before submitting.');
+      try {
+        const { data: recovered } = await apiClient.get(`/procurement/requests/${compareRequestId}/award`);
+        if (recovered.data?.award?.orders?.length) { navigate('/orders'); return; }
+      } catch (recErr) {
+        if (recErr.response?.status !== 404) {
+          throw Error('Unable to confirm whether an award already exists. Refresh before submitting.');
+        }
+      }
       if(Number(awardPreview.request_id)!==Number(compareRequestId)||!awardPreview.confirmed_selections?.every(line=>reviewedAwardLines[`${line.quote_id}:${line.request_item_id}:${line.version_number}`]))throw Error('Refresh and review every selected physical specification before confirming.');
       const payload={selections:awardPreview.confirmed_selections,accepted_total_payable:awardPreview.total_payable,buyer_total_confirmed:true,delivery_address:awardAddress.trim()};
       const signature=JSON.stringify([user.id,compareRequestId,payload]);
@@ -1188,7 +1149,7 @@ export const RfqPage = () => {
     refreshCollectiveSellerInbox();
     refreshSupplierInbox();
     refreshSupplierCounteroffers();
-    refreshMySmartQuotes();
+    refreshMySmartQuotes().catch(error=>toast.error(error.message));
     fetch(buildApiUrl('/catalog/families'))
       .then(r=>r.json())
       .then(d=>setFamilyChoices((d.data?.families||[]).filter(x=>x.is_active&&x.approval_status==='APPROVED')))
@@ -1210,7 +1171,7 @@ export const RfqPage = () => {
 
   return (
     <AppShell>
-      <div id="smart-procurement-hub" className="miljor-smart-hub miljor-fade-up max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full">
+      <div id="smart-procurement-hub" className="miljor-smart-hub miljor-fade-up max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full">
         {/* Header */}
         <div className="flex flex-col md:flex-row md:items-end md:justify-between gap-4 mb-6">
           <div>
@@ -1230,9 +1191,9 @@ export const RfqPage = () => {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-3.5">
               <div className="flex flex-wrap gap-2">
                 {[
-                  { id: 'requests', label: 'My Requests & Quotes', count: savedRequests.length },
+                  { id: 'requests', label: 'Requests', count: savedRequests.length },
                   { id: 'create', label: activeRequest ? 'Edit Draft' : 'Create Request' },
-                  { id: 'advanced', label: 'Collective & Recurring', count: recurringContracts.length + myCollectiveInvites.length },
+                  { id: 'advanced', label: 'Collectives', count: recurringContracts.length + myCollectiveInvites.length },
                 ].map((tab) => {
                   const isActive = buyerTab === tab.id;
                   return (
@@ -1478,7 +1439,7 @@ export const RfqPage = () => {
 
             <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-card)] p-4 sm:p-5 space-y-3.5">
               <p className="text-xs font-semibold text-[var(--text-primary)]">
-                Delivery &amp; Schedule
+                Delivery
               </p>
               <div className="grid sm:grid-cols-2 gap-3.5">
                 {deliveryAddresses.length > 0 && (
@@ -2162,7 +2123,7 @@ export const RfqPage = () => {
                     </label>
                     <label className="flex gap-2 text-xs text-[var(--text-secondary)] cursor-pointer"><input type="checkbox" checked={awardConsent} onChange={event=>setAwardConsent(event.target.checked)}/>I approve these specifications and the final payable amount. Payment is a separate step.</label>
                     {shoppingError && <p role="alert" className="text-xs font-medium text-red-500">{shoppingError}</p>}
-                    <button type="button" disabled={shoppingBusy||!awardConsent||awardAddress.trim().length<8} onClick={confirmReviewedAward} className="landing-gradient-cta rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer">{shoppingBusy ? 'Confirming...' : 'Confirm & Proceed to Checkout'}</button>
+                    <button type="button" disabled={shoppingBusy||!awardConsent||awardAddress.trim().length<8} onClick={confirmReviewedAward} className="landing-gradient-cta rounded-xl px-4 py-2 text-xs font-semibold disabled:opacity-50 cursor-pointer">{shoppingBusy ? 'Confirming...' : 'Checkout'}</button>
                   </section>
                 )}
                 <div className="space-y-3" aria-label="Product-wise numeric counteroffers">
@@ -2366,7 +2327,7 @@ export const RfqPage = () => {
           const supplierTabs = [
             { id: 'open', label: 'Buyer Requests', count: openRequestsCount + pendingInvitationsCount, icon: Layers },
             { id: 'quotations', label: 'My Quotations', count: mySmartQuotes.length, icon: Tag },
-            { id: 'negotiations', label: 'Negotiations & Collectives', count: openCounteroffersCount + groupBidsCount, icon: MessageSquare },
+            { id: 'negotiations', label: 'Negotiations', count: openCounteroffersCount + groupBidsCount, icon: MessageSquare },
           ];
 
           return (
@@ -2439,7 +2400,7 @@ export const RfqPage = () => {
               </div>
 
               {/* TAB 1: OPEN REQUESTS */}
-              <div key={supplierTab} className="miljor-tab-panel">
+              <div key={supplierTab} className="miljor-tab-panel space-y-6">
               {supplierTab === 'open' && (
                 <section id="supplier-open-requests" aria-label="Open Buyer Requests" className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 sm:p-6 space-y-4">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -2493,13 +2454,13 @@ export const RfqPage = () => {
                     <>
                       {openBuyerRequests.length > 0 && (
                         <div className="relative">
-                          <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                          <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                           <input
                             type="text"
                             value={openReqSearch}
                             onChange={(e) => setOpenReqSearch(e.target.value)}
                             placeholder="Search by product, request code, or area..."
-                            className="w-full pl-9 pr-4 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--brand-accent)]"
+                            className="w-full pl-10 pr-4 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)] focus:outline-none focus:border-[var(--brand-accent)]"
                           />
                         </div>
                       )}

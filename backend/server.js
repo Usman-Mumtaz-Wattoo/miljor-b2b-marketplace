@@ -15,6 +15,8 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 require('dotenv').config();
 
+// Reverse proxy trust configuration parser
+const { resolveTrustProxyConfig } = require('./src/config/trustProxyConfig');
 // Production configuration validator
 const { assertProductionReadiness } = require('./src/config/envValidator');
 if (process.env.NODE_ENV === 'production') {
@@ -62,15 +64,13 @@ const paymentController = require('./src/controllers/paymentController');
 const app = express();
 
 // =============================================================================
-// Reverse Proxy Trust Configuration
+// Reverse Proxy Trust Configuration (R9-C Hardened)
+// Never uses unrestricted boolean `true`. Defaults to 'loopback' in non-production
+// (local Vite / cloudflared loopback proxies) and `false` in production unless
+// explicitly configured with a valid hop count, preset, IP, or CIDR.
 // =============================================================================
-if (process.env.TRUST_PROXY === 'true') {
-  app.set('trust proxy', true);
-} else if (process.env.TRUSTED_PROXY) {
-  app.set('trust proxy', process.env.TRUSTED_PROXY);
-} else {
-  app.set('trust proxy', false);
-}
+const trustProxyResolution = resolveTrustProxyConfig(process.env);
+app.set('trust proxy', trustProxyResolution.value);
 
 // =============================================================================
 // Security Middleware & Headers
@@ -120,8 +120,8 @@ const authLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
   skip: (req) => {
-    const url = req.originalUrl || req.url || '';
-    return url.endsWith('/auth/me') || url.endsWith('/auth/refresh');
+    const pathname = String(req.originalUrl || req.url || '').split('?')[0];
+    return pathname.endsWith('/auth/me') || pathname.endsWith('/auth/refresh');
   },
   message: {
     success: false,

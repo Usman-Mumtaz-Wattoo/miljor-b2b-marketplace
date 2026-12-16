@@ -4,6 +4,9 @@ const db = require('../config/db');
 const money = require('./exactDecimal');
 const entitlement = require('./subscriptionEntitlementService');
 const feeService = require('./feeService');
+const unitConversionService = require('./unitConversionService');
+const inventoryAllocationService = require('./inventoryAllocationService');
+const supplierReliabilityService = require('./supplierReliabilityService');
 
 const fail = (code, message, statusCode = 400) => {
   const e = new Error(message); e.code = code; e.statusCode = statusCode; return e;
@@ -219,7 +222,7 @@ class FlashPoolService {
     }catch(e){await conn.rollback();throw e;}finally{conn.release();}
   }
 
-  async cancelOffer(supplierId,id) {
+  async cancelOffer(supplierId,id,reason=null) {
     const conn=await db.getConnection();
     try {
       await conn.beginTransaction();
@@ -228,20 +231,125 @@ class FlashPoolService {
         'SELECT * FROM flash_pools WHERE id=? AND supplier_id=? FOR UPDATE',[id,supplierId]);
       const offer=rows[0];
       if(!offer)throw fail('FLASH_NOT_FOUND','Supplier Flash offer not found.',404);
-      if(offer.status==='CANCELLED'){await conn.commit();return {id,status:'CANCELLED'};}
+      if(offer.status==='CANCELLED'){
+        await conn.commit();
+        return {id,status:'CANCELLED',already_cancelled:true,reliability_event_recorded:false};
+      }
       if(!['DRAFT','ACTIVE'].includes(offer.status))
         throw fail('FLASH_CANCELLATION_BLOCKED','Paid, expired or sold-out Flash offers require formal resolution.',409);
-      if(offer.status==='ACTIVE' && (
-        !money.exactDecimalEquals(offer.held_stock,'0',2) ||
-        !money.exactDecimalEquals(offer.committed_stock,'0',2)))
-        throw fail('FLASH_BUYER_OBLIGATIONS','Flash offer has outstanding buyer checkout/payment commitments.',409);
-      if(offer.status==='ACTIVE')await conn.query(
-        `UPDATE supplier_inventory_allocations SET status='RELEASED',allocated_qty=0
-         WHERE allocation_type='FLASH_POOL' AND reference_id=? AND status='COMMITTED'`,[id]);
+
+      // Lock inventory allocation rows for this flash offer before obligation checks
+      const [allocRows]=await conn.query(
+        `SELECT id, status FROM supplier_inventory_allocations
+         WHERE allocation_type='FLASH_POOL' AND reference_id=? FOR UPDATE`,[id]);
+      const fulfilledAllocCount=allocRows.filter(r=>r.status==='FULFILLED').length;
+      if(fulfilledAllocCount>0)
+        throw fail('FLASH_BUYER_OBLIGATIONS','Flash offer has fulfilled inventory obligations and cannot be cancelled.',409);
+
+      if(offer.status==='ACTIVE') {
+        if(!money.exactDecimalEquals(offer.held_stock,'0',2) ||
+           !money.exactDecimalEquals(offer.committed_stock,'0',2))
+          throw fail('FLASH_BUYER_OBLIGATIONS','Flash offer has outstanding buyer checkout/payment commitments.',409);
+
+        // Lock and inspect flash_purchase_holds for active buyer holds or paid holds
+        const [holdRows]=await conn.query(
+          `SELECT id, status, order_id FROM flash_purchase_holds
+           WHERE flash_pool_id=? FOR UPDATE`,[id]);
+        const ACTIVE_HOLD_STATUSES=new Set(['HELD','PAYMENT_PENDING','PAID']);
+        const CLEAR_HOLD_STATUSES=new Set(['RELEASED','EXPIRED','FAILED']);
+        const blockingHolds=holdRows.filter(h=>ACTIVE_HOLD_STATUSES.has(h.status) || !CLEAR_HOLD_STATUSES.has(h.status));
+        if(blockingHolds.length>0)
+          throw fail('FLASH_BUYER_OBLIGATIONS','Flash offer has active or paid buyer holds and cannot be cancelled.',409);
+
+        // Inspect linked orders via flash_purchase_holds and flash_order_delivery_terms
+        const [[orderAgg]]=await conn.query(
+          `SELECT COUNT(*) AS cnt FROM orders o
+           WHERE (
+             o.id IN (SELECT order_id FROM flash_purchase_holds WHERE flash_pool_id=? AND order_id IS NOT NULL)
+             OR o.id IN (SELECT order_id FROM flash_order_delivery_terms WHERE flash_pool_id=?)
+           )
+           AND (
+             o.order_status <> 'CANCELLED'
+             OR o.payment_status IN ('PAYMENT_INITIATED','PAID','REFUND_PENDING')
+             OR o.fulfillment_status <> 'UNPAID'
+           )`,[id,id]);
+        if(Number(orderAgg?.cnt||0)>0)
+          throw fail('FLASH_BUYER_OBLIGATIONS','Flash offer has active, paid, or fulfilling buyer orders and cannot be cancelled.',409);
+
+        // Inspect linked payments for unresolved obligations
+        const [[paymentAgg]]=await conn.query(
+          `SELECT COUNT(*) AS cnt FROM payments p
+           WHERE p.order_id IN (
+             SELECT order_id FROM flash_purchase_holds WHERE flash_pool_id=? AND order_id IS NOT NULL
+             UNION
+             SELECT order_id FROM flash_order_delivery_terms WHERE flash_pool_id=?
+           )
+           AND (
+             p.status IN ('CREATED','PENDING','PROCESSING','PAID','REFUND_PENDING','PARTIALLY_REFUNDED','DISPUTED')
+             OR (p.status = 'PAID' AND p.escrow_status = 'HELD_IN_ESCROW')
+           )`,[id,id]);
+        if(Number(paymentAgg?.cnt||0)>0)
+          throw fail('FLASH_BUYER_OBLIGATIONS','Flash offer has unresolved buyer payment obligations and cannot be cancelled.',409);
+
+        // Inspect linked refund obligations
+        const [[refundAgg]]=await conn.query(
+          `SELECT COUNT(*) AS cnt FROM refund_obligations ro
+           WHERE ro.order_id IN (
+             SELECT order_id FROM flash_purchase_holds WHERE flash_pool_id=? AND order_id IS NOT NULL
+             UNION
+             SELECT order_id FROM flash_order_delivery_terms WHERE flash_pool_id=?
+           )
+           AND ro.status NOT IN ('CONFIRMED','REJECTED')`,[id,id]);
+        if(Number(refundAgg?.cnt||0)>0)
+          throw fail('FLASH_BUYER_OBLIGATIONS','Flash offer has pending refund obligations and cannot be cancelled.',409);
+      }
+
+      let releasedAllocations=0;
+      if(offer.status==='ACTIVE') {
+        const [relResult]=await conn.query(
+          `UPDATE supplier_inventory_allocations SET status='RELEASED',updated_at=NOW()
+           WHERE allocation_type='FLASH_POOL' AND reference_id=? AND status='COMMITTED'`,[id]);
+        releasedAllocations=Number(relResult?.affectedRows||0);
+      }
+
       await conn.query(
         "UPDATE flash_pools SET status='CANCELLED',version_number=version_number+1 WHERE id=?",[id]);
+
+      // R7: Record negative supplier reliability event atomically for published ACTIVE cancellations only.
+      // DRAFT cancellations do NOT record a penalty.
+      const reliabilityResult=await supplierReliabilityService.recordPublishedPoolCancellationEvent(conn,{
+        supplierId,
+        referenceType:'FLASH_POOL',
+        referenceId:id,
+        actorId:supplierId,
+        actorRole:'SUPPLIER',
+        previousStatus:offer.status,
+        reason:reason||null,
+        metadata:{released_allocations:releasedAllocations}
+      });
+
+      await conn.query(
+        `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, previous_value, new_value)
+         VALUES (?, 'SUPPLIER', 'FLASH_POOL_CANCELLED', 'flash_pools', ?, ?, ?)`,
+        [
+          supplierId,
+          id,
+          JSON.stringify({status:offer.status}),
+          JSON.stringify({
+            status:'CANCELLED',
+            released_allocations:releasedAllocations,
+            reliability_event_recorded:Boolean(reliabilityResult.recorded),
+            reason:reason||null
+          })
+        ]);
+
       await conn.commit();
-      return {id,status:'CANCELLED'};
+      return {
+        id,
+        status:'CANCELLED',
+        released_allocations:releasedAllocations,
+        reliability_event_recorded:Boolean(reliabilityResult.recorded)
+      };
     }catch(e){await conn.rollback();throw e;}finally{conn.release();}
   }
 
@@ -276,21 +384,27 @@ class FlashPoolService {
         throw fail('FLASH_SKU_MISMATCH','Linked SKU changed before publish.',409);
       await entitlement.assertCanPublishInFamily(supplierId,Number(spec.family_id),conn);
       // The shared inventory allocation ledger serializes regular and flash promises.
+      const normalizedOfferStock = inventoryAllocationService.normalizeAllocationQuantityToListingUnit({
+        quantity: offer.total_stock,
+        sourceUnit: spec.purchasing_unit || listing.pricing_unit,
+        listing,
+        spec
+      });
       const [allocations]=await conn.query(
         `SELECT unit,allocated_qty AS qty FROM supplier_inventory_allocations
          WHERE supplier_listing_id=? AND status IN ('PENDING','COMMITTED') FOR UPDATE`,
          [listing.id]);
-      const unit=spec.purchasing_unit || listing.pricing_unit;
-      if(allocations.some(a=>String(a.unit).toLowerCase()!==String(unit).toLowerCase()))
+      const unit=normalizedOfferStock.unit;
+      if(allocations.some(a=>unitConversionService.normalizeUnit(a.unit)!==unit))
         throw fail('ALLOCATION_UNIT_MISMATCH','Existing allocation units must be reconciled before flash publication.',409);
-      const total=money.exactDecimalSum(allocations.map(x=>x.qty).concat([offer.total_stock]),2);
-      if(!money.exactDecimalGte(listing.available_stock,total,2))
+      const total=money.exactDecimalSum(allocations.map(x=>x.qty).concat([normalizedOfferStock.allocatedQty]),4);
+      if(!money.exactDecimalGte(listing.available_stock,total,4))
         throw fail('INSUFFICIENT_STOCK','Supplier has already allocated part of the listed inventory.',409);
       await conn.query(
         `INSERT INTO supplier_inventory_allocations
         (supplier_listing_id,allocation_type,reference_id,allocated_qty,unit,status)
          VALUES (?,'FLASH_POOL',?,?,?,'COMMITTED')`,
-        [listing.id,id,offer.total_stock,unit]
+        [listing.id,id,normalizedOfferStock.allocatedQty,unit]
       );
       await conn.query(
         `UPDATE flash_pools SET status='ACTIVE',published_at=UTC_TIMESTAMP(),
@@ -801,10 +915,33 @@ class FlashPoolService {
       // Never release holds with unresolved payment or stock committed to paid buyers.
       const outstanding=money.exactDecimalSum([pool.held_stock,pool.committed_stock],2);
       if(money.exactDecimalGte(outstanding,'0.01',2)) {
+        const [metaRows]=await conn.query(
+          `SELECT sl.pricing_unit, sl.supplier_sku_id,
+                  COALESCE(sk.pack_size, ps.pack_size) AS pack_size,
+                  COALESCE(sk.pack_unit, ps.pack_unit) AS pack_unit,
+                  COALESCE(sk.purchasing_unit, ps.purchasing_unit) AS purchasing_unit
+           FROM supplier_listings sl
+           LEFT JOIN supplier_skus sk ON sk.id=sl.supplier_sku_id AND sk.supplier_id=sl.supplier_id
+           LEFT JOIN product_specifications ps ON ps.id=sl.product_spec_id
+           WHERE sl.id=?`,[pool.supplier_listing_id]
+        );
+        const meta=metaRows[0];
+        if(!meta)throw fail('FLASH_LISTING_NOT_FOUND','Linked supplier listing not found for flash expiry.',409);
+        const normalizedOutstanding=inventoryAllocationService.normalizeAllocationQuantityToListingUnit({
+          quantity:outstanding,
+          sourceUnit:meta.purchasing_unit || meta.pricing_unit,
+          listing:{pricing_unit:meta.pricing_unit},
+          spec:{
+            supplier_sku_id:meta.supplier_sku_id,
+            pack_size:meta.pack_size,
+            pack_unit:meta.pack_unit,
+            purchasing_unit:meta.purchasing_unit
+          }
+        });
         await conn.query(
-          `UPDATE supplier_inventory_allocations SET allocated_qty=?,status='COMMITTED'
+          `UPDATE supplier_inventory_allocations SET allocated_qty=?,unit=?,status='COMMITTED'
            WHERE allocation_type='FLASH_POOL' AND reference_id=? AND status='COMMITTED'`,
-          [outstanding,id]);
+          [normalizedOutstanding.allocatedQty,normalizedOutstanding.unit,id]);
       } else {
         await conn.query(
           `UPDATE supplier_inventory_allocations SET allocated_qty=0,status='RELEASED'

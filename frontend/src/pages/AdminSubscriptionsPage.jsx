@@ -147,7 +147,7 @@ export function AdminSubscriptionsPage() {
 
   return (
     <AppShell title="Subscriptions">
-      <div className="miljor-fade-up max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <div className="miljor-fade-up w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* Header */}
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
@@ -192,8 +192,13 @@ export function AdminSubscriptionsPage() {
                 : 'border-[var(--border-subtle)] bg-[var(--bg-card)]'
             }`}
           >
-            <span className="block text-[11px] font-medium text-[var(--text-muted)]">Refund Queue</span>
-            <span className="mt-0.5 block text-xl font-semibold tabular-nums text-[var(--text-primary)]">{subRefunds.length}</span>
+            <span className="block text-[11px] font-medium text-[var(--text-muted)]">Open Refunds</span>
+            <span className="mt-0.5 block text-xl font-semibold tabular-nums text-[var(--text-primary)]">
+              {subRefunds.filter((rf) => rf.refund_status !== 'REFUNDED').length}
+            </span>
+            <span className="block text-[10px] text-[var(--text-muted)] tabular-nums">
+              {subRefunds.length} total refund record(s)
+            </span>
           </button>
         </div>
 
@@ -274,7 +279,7 @@ export function AdminSubscriptionsPage() {
                         className="landing-gradient-cta px-4 py-2 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
                       >
                         <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>{subBusyId === sub.id ? 'Working...' : 'Approve & Activate'}</span>
+                        <span>{subBusyId === sub.id ? 'Working...' : 'Approve'}</span>
                       </button>
                     </div>
 
@@ -293,7 +298,7 @@ export function AdminSubscriptionsPage() {
                         className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-2 text-xs font-medium text-[var(--text-secondary)] hover:border-rose-400/50 hover:bg-rose-500/10 hover:text-rose-600 dark:hover:text-rose-400 inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
                       >
                         <XCircle className="w-3.5 h-3.5" />
-                        <span>Reject &amp; Refund</span>
+                        <span>Reject</span>
                       </button>
                     </div>
                   </div>

@@ -57,29 +57,31 @@ export const Navbar = () => {
         }}
         className={`sticky top-0 z-40 border-b backdrop-blur-md transition-colors duration-200 ${isAuthRoute ? 'miljor-auth-navbar' : ''}`}
       >
-        <div className={isAuthRoute ? 'max-w-7xl mx-auto px-5 sm:px-8 lg:px-10' : 'max-w-7xl mx-auto px-4 sm:px-6 lg:px-8'}>
+        <div className={isAuthRoute ? 'max-w-[min(94vw,160rem)] mx-auto px-5 sm:px-8 lg:px-10' : 'max-w-[min(94vw,160rem)] mx-auto px-4 sm:px-6 lg:px-8'}>
           <div className={isAuthRoute ? 'flex items-center justify-between gap-5 py-4' : 'flex items-center justify-between h-16 sm:h-20'}>
             {/* Brand: Refined Champagne-Gold Ribbon M Monogram */}
             <div className="flex items-center gap-6">
-              {/* Desktop: Brand Logo links to Home */}
+              {/* Desktop (and Mobile on Auth Routes): Brand Logo links directly to Home (/) */}
               <Link
                 to="/"
-                className="hidden md:flex items-center group focus-visible:outline-2 focus-visible:outline-offset-4 rounded-xl"
+                className={`${isAuthRoute ? 'flex' : 'hidden md:flex'} items-center group focus-visible:outline-2 focus-visible:outline-offset-4 rounded-xl`}
                 aria-label="MilJor Home"
               >
                 <Logo variant="monogram" size="md" />
               </Link>
 
-              {/* Mobile: MilJor Logo acts as the navigation drawer trigger (identical to AppShell) */}
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                aria-label={mobileMenuOpen ? 'Close navigation drawer' : 'Open navigation drawer'}
-                aria-expanded={mobileMenuOpen}
-                className="flex md:hidden items-center justify-center p-1 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-accent)] cursor-pointer"
-              >
-                <Logo size="sm" />
-              </button>
+              {/* Mobile on non-auth routes: MilJor Logo acts as the navigation drawer trigger */}
+              {!isAuthRoute && (
+                <button
+                  type="button"
+                  onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+                  aria-label={mobileMenuOpen ? 'Close navigation drawer' : 'Open navigation drawer'}
+                  aria-expanded={mobileMenuOpen}
+                  className="flex md:hidden items-center justify-center p-1 rounded-lg focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-accent)] cursor-pointer"
+                >
+                  <Logo size="sm" />
+                </button>
+              )}
             </div>
 
             {/* Desktop Navigation Links — Hidden on Auth Routes for Focus */}
@@ -189,12 +191,13 @@ export const Navbar = () => {
         </div>
       </header>
 
-      {/* Accessible Slide-Out Mobile Navigation Drawer (Opens from LEFT) */}
-      <Drawer
-        isOpen={mobileMenuOpen}
-        onClose={() => setMobileMenuOpen(false)}
-        side="left"
-      >
+      {/* Accessible Slide-Out Mobile Navigation Drawer (Disabled on Auth routes) */}
+      {!isAuthRoute && (
+        <Drawer
+          isOpen={mobileMenuOpen}
+          onClose={() => setMobileMenuOpen(false)}
+          side="left"
+        >
         <div className="flex flex-col h-full justify-between">
           <div className="space-y-5">
             {/* Top Brand Identity in Drawer: Tagline Card (Header already renders MilJor logo as close button) */}
@@ -362,6 +365,7 @@ export const Navbar = () => {
           </div>
         </div>
       </Drawer>
+      )}
     </>
   );
 };

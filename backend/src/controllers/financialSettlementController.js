@@ -22,10 +22,26 @@ class FinancialSettlementController {
 
       return res.status(201).json(result);
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -45,10 +61,26 @@ class FinancialSettlementController {
 
       return res.status(200).json({ success: true, data: result });
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -69,10 +101,26 @@ class FinancialSettlementController {
 
       return res.status(201).json(result);
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -91,10 +139,26 @@ class FinancialSettlementController {
 
       return res.status(200).json(result);
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -117,10 +181,26 @@ class FinancialSettlementController {
 
       return res.status(201).json(result);
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -139,10 +219,26 @@ class FinancialSettlementController {
 
       return res.status(200).json(result);
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -162,10 +258,26 @@ class FinancialSettlementController {
 
       return res.status(200).json(result);
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -185,10 +297,26 @@ class FinancialSettlementController {
 
       return res.status(200).json({ success: true, data: result });
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -210,10 +338,26 @@ class FinancialSettlementController {
 
       return res.status(201).json(result);
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -232,10 +376,26 @@ class FinancialSettlementController {
 
       return res.status(200).json(result);
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -266,10 +426,26 @@ class FinancialSettlementController {
 
       return res.status(200).json(result);
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -303,10 +479,26 @@ class FinancialSettlementController {
 
       return res.status(200).json({ success: true, data: result });
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -317,10 +509,26 @@ class FinancialSettlementController {
       const result = await financialSettlementService.getAdminPoolEscrowOverview();
       return res.status(200).json({ success: true, data: result });
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }
@@ -340,10 +548,26 @@ class FinancialSettlementController {
 
       return res.status(200).json({ success: true, data: result });
     } catch (err) {
-      const status = err.statusCode || 500;
+      const status = err.statusCode || err.status || 500;
+      const isServerError = status >= 500;
+      if (isServerError) {
+        console.error('[FinancialSettlementController]', {
+          actorId: req.user?.id || null,
+          path: req.originalUrl || req.url || null,
+          code: err.code || 'INTERNAL_ERROR',
+          errno: err.errno || null,
+          sqlState: err.sqlState || null,
+          message: err.message
+        });
+      }
       return res.status(status).json({
         success: false,
-        error: { code: err.code || 'INTERNAL_ERROR', message: err.message }
+        error: {
+          code: isServerError ? 'INTERNAL_ERROR' : (err.code || 'INTERNAL_ERROR'),
+          message: isServerError
+            ? 'Unable to process settlement request due to an internal server error.'
+            : (err.message || 'Invalid settlement request.')
+        }
       });
     }
   }

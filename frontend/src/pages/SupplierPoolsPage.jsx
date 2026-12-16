@@ -6,6 +6,8 @@ import {AppShell} from '../components/layout/AppShell';
 import {useAuth} from '../context/AuthContext';
 import {CountdownTimer} from '../components/ui/CountdownTimer';
 import unifiedPoolsApi from '../api/unifiedPools';
+import { getPoolDisplayStatus } from '../utils/poolExpiryDisplay';
+import { invalidateNavCache } from '../utils/navCache';
 import {SupplierPoolOperationsPanel} from '../components/supplier/SupplierPoolOperationsPanel';
 import {UnifiedPoolCard} from '../components/pools/UnifiedPoolCard';
 
@@ -161,6 +163,7 @@ export function SupplierPoolsPage(){
   const [busy,setBusy]=useState(false);
   const regularDraftIntent=useRef(null);
   const regularPublishIntents=useRef({});
+  const cancelIntents=useRef({});
   const [uncertainDraft,setUncertainDraft]=useState(false);
 
   const [confirm,setConfirm]=useState(null);
@@ -236,6 +239,7 @@ export function SupplierPoolsPage(){
     const listing=listings.find(l=>Number(l.id)===Number(pool.supplier_listing_id));
     if(!listing){toast.error('Original supplier SKU listing is no longer eligible for editing.');return;}
     regularDraftIntent.current=null;setUncertainDraft(false);
+    if(pool.type==='REGULAR')delete regularPublishIntents.current['REGULAR:'+pool.id];
     setMode(pool.type);setEdit(pool);
     const base=initialForm(listing);
     if(pool.type==='REGULAR'){
@@ -306,10 +310,15 @@ export function SupplierPoolsPage(){
       }
       setBusy(true);
       networkMutationStarted=true;
-      if(mode==='REGULAR')
+      if(mode==='REGULAR'){
         await unifiedPoolsApi.saveRegularDraft(payload,edit?.id,regularDraftIntent.current.idempotencyKey);
+        if(edit?.id)delete regularPublishIntents.current['REGULAR:'+edit.id];
+      }
       else await unifiedPoolsApi.saveFlashDraft(payload,edit?.id);
       toast.success(mode+' draft saved. Review and publish it from Pool Management.');
+      invalidateNavCache('pools:discover:');
+      invalidateNavCache('supplier:dashboard:');
+      invalidateNavCache('public:suppliers');
       close();await load();
     }catch(e){
       if(networkMutationStarted&&!e.response)setUncertainDraft(true);
@@ -337,16 +346,33 @@ export function SupplierPoolsPage(){
         const qualStatus=res?.data?.qualification_status||res?.data?.status||'QUALIFIED';
         toast.success(`Pool qualification completed (${qualStatus})`);
       }else{
-        if(pool.type==='REGULAR')await unifiedPoolsApi.cancelRegular(pool.id);
-        else await unifiedPoolsApi.cancelFlash(pool.id);
+        const cancelKey=pool.type+':'+pool.id;
+        if(!cancelIntents.current[cancelKey])
+          cancelIntents.current[cancelKey]='ucp-cancel-'+pool.type.toLowerCase()+'-'+pool.id+'-'+Date.now()+'-'+Math.random().toString(36).slice(2,12);
+        if(pool.type==='REGULAR')await unifiedPoolsApi.cancelRegular(pool.id,cancelIntents.current[cancelKey]);
+        else await unifiedPoolsApi.cancelFlash(pool.id,cancelIntents.current[cancelKey]);
+        delete cancelIntents.current[cancelKey];
         toast.success(pool.type+' pool cancelled');
       }
+      invalidateNavCache('pools:discover:');
+      invalidateNavCache('supplier:dashboard:');
+      invalidateNavCache('public:suppliers');
       setConfirm(null);setViewingPool(null);await load();
-    }catch(e){toast.error(e.response?.data?.error?.message||'Pool action was rejected by the authoritative backend.');}
+    }catch(e){
+      // R2-D / R7: Clear cached idempotency key only after a definitive pre-mutation 4xx rejection.
+      // Preserve the same key on network/5xx uncertainty so retries remain idempotent.
+      if(confirm?.action==='PUBLISH'&&confirm?.pool?.type==='REGULAR'&&e.response&&e.response.status>=400&&e.response.status<500){
+        delete regularPublishIntents.current['REGULAR:'+confirm.pool.id];
+      }
+      if(confirm?.action==='CANCEL'&&confirm?.pool&&e.response&&e.response.status>=400&&e.response.status<500){
+        delete cancelIntents.current[confirm.pool.type+':'+confirm.pool.id];
+      }
+      toast.error(e.response?.data?.error?.message||'Pool action was rejected by the authoritative backend.');
+    }
     finally{setBusy(false);}
   };
   if(!isAuthenticated||user?.role!=='SUPPLIER')return <AppShell><div className="max-w-xl mx-auto p-8 space-y-3"><h1 className="text-xl font-bold">Supplier access required</h1><p className="text-sm text-[var(--text-muted)]">Only signed-in suppliers manage commercial pools.</p><Link to="/login" className="underline">Sign in</Link></div></AppShell>;
-  return <AppShell><div className="miljor-fade-up max-w-6xl mx-auto p-4 sm:p-6 space-y-5">
+  return <AppShell><div className="miljor-fade-up w-full max-w-full mx-auto p-4 sm:p-6 space-y-5">
     <header className="rounded-3xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 sm:p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
       <div className="space-y-1">
         <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)]">Wholesale Pool Studio</h1>
@@ -590,6 +616,7 @@ export function SupplierPoolsPage(){
           : Math.max(0, target - Number(pool.quantity_available ?? 0));
         const pct = target > 0 ? Math.round((current / target) * 100) : 0;
         const priceVal = pool.tier1_price || pool.discounted_unit_price || pool.base_unit_price;
+        const displayStatus = getPoolDisplayStatus(pool, data.server_time);
         return (
           <UnifiedPoolCard
             key={pool.type+'-'+pool.id}
@@ -597,8 +624,8 @@ export function SupplierPoolsPage(){
             title={pool.product_title||pool.code||'Supplier SKU'}
             subtitle={pool.code}
             poolType={pool.type}
-            statusLabel={pool.status}
-            statusTone={pool.status==='ACTIVE'?'live':pool.status==='DRAFT'?'draft':'closed'}
+            statusLabel={displayStatus.label}
+            statusTone={displayStatus.tone}
             priceLabel={priceVal != null ? `Rs. ${Number(priceVal).toLocaleString()}` : pool.type}
             priceUnit={priceVal != null ? (pool.unit || null) : null}
             progressPct={pct}
@@ -630,7 +657,7 @@ export function SupplierPoolsPage(){
           <span className="text-[11px] font-mono text-[var(--text-muted)]">{viewingPool.code}</span>
           <h2 className="text-base font-semibold text-[var(--text-primary)]">{viewingPool.product_title || 'Supplier Pool'}</h2>
         </div>
-        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold border miljor-badge-pending">{viewingPool.type} · {viewingPool.status}</span>
+        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold border miljor-badge-pending">{viewingPool.type} · {getPoolDisplayStatus(viewingPool, data.server_time).label}</span>
       </div>
       <div className="grid grid-cols-2 gap-3 text-xs">
         <div><span className="text-[var(--text-muted)] block">Target</span><span className="font-semibold tabular-nums text-[var(--text-primary)]">{viewingPool.quantity_target || 0} {viewingPool.unit || ''}</span></div>
@@ -729,8 +756,14 @@ export function SupplierPoolsPage(){
       <div className="flex justify-end"><button type="button" onClick={()=>setViewingPool(null)} className="miljor-btn-outline rounded-xl px-4 py-2 text-xs font-semibold cursor-pointer">Close</button></div>
     </div></div>}
     {confirm&&<div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4" role="dialog" aria-modal="true"><div className="max-w-md w-full rounded-2xl p-5 bg-[var(--bg-card)] space-y-4">
-      <h2 className="text-lg font-bold">{confirm.action==='PUBLISH'?'Publish and lock commercial terms?':confirm.action==='QUALIFY'?'Qualify this Regular Pool?':'Cancel this pool?'}</h2>
-      <p className="text-sm text-[var(--text-secondary)]">{confirm.pool.type} · {confirm.pool.code}. {confirm.action==='PUBLISH'?'The original B4/B5 engine will verify stock, subscription, ownership and deadlines before publishing.':confirm.action==='QUALIFY'?'This will evaluate eligible buyer reservations, lock the commercial snapshot, and move the pool to supplier confirmation.':'Cancellation may fail if buyers already have protected commitments.'}</p>
+      <h2 className="text-lg font-bold">{confirm.action==='PUBLISH'?'Publish and lock commercial terms?':confirm.action==='QUALIFY'?'Qualify this Regular Pool?':confirm.pool.status==='ACTIVE'?'Cancel this published pool?':'Cancel this draft pool?'}</h2>
+      <p className="text-sm text-[var(--text-secondary)]">{confirm.pool.type} · {confirm.pool.code}. {confirm.action==='PUBLISH'?'The original B4/B5 engine will verify stock, subscription, ownership and deadlines before publishing.':confirm.action==='QUALIFY'?'This will evaluate eligible buyer reservations, lock the commercial snapshot, and move the pool to supplier confirmation.':confirm.pool.status==='ACTIVE'?'Cancellation is only permitted if no active buyer reservations or outstanding obligations remain.':'This unpublished draft has not been shown to buyers. Cancelling a draft does not affect your supplier reliability record.'}</p>
+      {confirm.action==='CANCEL'&&confirm.pool.status==='ACTIVE'&&(
+        <div role="alert" className="rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-700 dark:text-amber-300 space-y-1">
+          <p className="font-semibold">Supplier Reliability Notice</p>
+          <p>Cancelling a published pool negatively affects your supplier reliability. This cancellation will be permanently recorded and reflected in the cancellation count and cancellation rate shown on your supplier profile.</p>
+        </div>
+      )}
       <div className="flex justify-end gap-2"><button onClick={()=>setConfirm(null)} disabled={busy} className="miljor-btn-primary rounded-lg px-3 py-2 text-sm font-semibold cursor-pointer">Back</button><button onClick={runAction} disabled={busy} className="bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-lg px-4 py-2 text-sm cursor-pointer">{busy?'Working…':'Confirm '+confirm.action.toLowerCase()}</button></div>
     </div></div>}
   </div></AppShell>;

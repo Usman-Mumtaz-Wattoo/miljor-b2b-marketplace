@@ -2,6 +2,7 @@
 // src/services/catalogService.js
 // MilJor Canonical Catalog & Moderation Domain Service (Package E2)
 // =============================================================================
+const crypto = require('crypto');
 const db = require('../config/db');
 const catalogRepo = require('../repositories/catalogRepository');
 const productRepo = require('../repositories/productRepo');
@@ -1547,6 +1548,43 @@ class CatalogService {
     return n;
   }
 
+  // R2-A: Enforce destination product_specifications column limits before write
+  // (product_specifications.packaging_type VARCHAR(50), storage_requirements VARCHAR(150)).
+  _validateSkuDestinationLimits(packagingType, storageRequirements) {
+    if (packagingType && packagingType.length > 50) {
+      const err = new Error('Packaging type must be 50 characters or fewer.');
+      err.status = 400;
+      err.code = 'INVALID_PACKAGING_TYPE';
+      throw err;
+    }
+    if (storageRequirements && storageRequirements.length > 150) {
+      const err = new Error('Storage requirements must be 150 characters or fewer.');
+      err.status = 400;
+      err.code = 'INVALID_STORAGE_REQUIREMENTS';
+      throw err;
+    }
+  }
+
+  // R2-A: Construct a deterministic specification title that fits within the
+  // destination VARCHAR limit while preserving brand/family prefix and pack/packaging suffix.
+  _buildBoundedSpecTitle({ prefix, middle, suffix, maxLen }) {
+    const full = `${prefix} — ${middle} — ${suffix}`;
+    if (full.length <= maxLen) return full;
+    const sep = ' — ';
+    const fixedLen = sep.length * 2 + suffix.length;
+    const availableForPrefixAndMiddle = maxLen - fixedLen;
+    if (availableForPrefixAndMiddle <= 4) {
+      return `${prefix} ${suffix}`.slice(0, maxLen).trim();
+    }
+    const maxPrefix = Math.min(prefix.length, Math.max(10, Math.floor(availableForPrefixAndMiddle * 0.45)));
+    const boundedPrefix = prefix.length > maxPrefix ? `${prefix.slice(0, maxPrefix - 1).trimEnd()}…` : prefix;
+    const remainingForMiddle = Math.max(1, availableForPrefixAndMiddle - boundedPrefix.length);
+    const boundedMiddle = middle.length > remainingForMiddle
+      ? `${middle.slice(0, Math.max(1, remainingForMiddle - 1)).trimEnd()}…`
+      : middle;
+    return `${boundedPrefix}${sep}${boundedMiddle}${sep}${suffix}`.slice(0, maxLen);
+  }
+
   async createSupplierSku(supplierId, payload) {
     const {
       supplier_product_id,
@@ -1613,6 +1651,8 @@ class CatalogService {
       err.code = 'INVALID_PURCHASING_UNIT';
       throw err;
     }
+    const cleanStorage = specificationService.normalizeText(storage_requirements) || null;
+    this._validateSkuDestinationLimits(cleanPackaging, cleanStorage);
     const shelfLifeDays = payload?.shelf_life_days ? this._normalizeShelfLifeDays(payload.shelf_life_days) : null;
 
     const validation = specificationService.validateSpecificationInput(
@@ -1742,6 +1782,10 @@ class CatalogService {
         err.code = 'INVALID_PURCHASING_UNIT';
         throw err;
       }
+      const cleanStorage = payload.storage_requirements !== undefined
+        ? (specificationService.normalizeText(payload.storage_requirements) || null)
+        : existing.storage_requirements;
+      this._validateSkuDestinationLimits(cleanPackaging, cleanStorage);
       const rawSkuAttrs = payload.sku_attributes !== undefined ? payload.sku_attributes : existing.sku_attributes;
 
       const validation = specificationService.validateSpecificationInput(
@@ -1874,6 +1918,9 @@ class CatalogService {
         throw err;
       }
 
+      // R2-A: Enforce destination product_specifications column limits before any DB write
+      this._validateSkuDestinationLimits(sku.packaging_type, sku.storage_requirements);
+
       // 0. Enforce Subscription Family Entitlements under row lock (Package E3)
       const subscriptionEntitlementService = require('./subscriptionEntitlementService');
       await subscriptionEntitlementService.assertCanPublishInFamily(supplierId, sku.family_id, connection);
@@ -1918,44 +1965,66 @@ class CatalogService {
         } else {
           const brandDisplay = product.brand && !product.is_unbranded ? product.brand : 'Unbranded';
           const gradeDisplay = product.quality_grade ? ` (${product.quality_grade})` : '';
-          const title = `${brandDisplay} ${family.name} — ${product.variety}${gradeDisplay} — ${sku.pack_size}${sku.pack_unit} ${sku.packaging_type}`;
-          const variantTitle = `${brandDisplay} — ${product.variety}${gradeDisplay} — ${sku.pack_size}${sku.pack_unit} ${sku.packaging_type}`;
-          const specCode = specificationService.generateSpecCode(family.category_name, product.variety);
-
-          linkedSpecId = await productSpecRepo.create(
-            {
-              product_id: baseProduct.id,
-              category_id: sku.category_id,
-              family_id: sku.family_id,
-              supplier_id: supplierId,
-              supplier_product_id: product.id,
-              supplier_sku_id: sku.id,
-              variant_title: variantTitle,
-              spec_code: specCode,
-              title,
-              brand: product.brand || null,
-              is_unbranded: product.is_unbranded,
-              variety: product.variety,
-              crop_year: product.crop_year || null,
-              processing_method: product.processing_method || null,
-              quality_grade: product.quality_grade || null,
-              origin: product.origin || null,
-              packaging_type: sku.packaging_type,
-              pack_size: sku.pack_size,
-              pack_unit: sku.pack_unit,
-              purchasing_unit: sku.purchasing_unit,
-              storage_requirements: sku.storage_requirements || null,
-              shelf_life_days: sku.shelf_life_days || null,
-              spec_attributes: mergedAttrs,
-              spec_hash: specHash,
-              approval_status: 'APPROVED',
-              lifecycle_status: 'PUBLISHED',
-              created_by: supplierId,
-              approved_by: supplierId,
-              approved_at: new Date()
-            },
-            connection
-          );
+          const packSuffix = `${sku.pack_size}${sku.pack_unit} ${sku.packaging_type}`;
+          const varietyAndGrade = `${product.variety}${gradeDisplay}`;
+          const title = this._buildBoundedSpecTitle({
+            prefix: `${brandDisplay} ${family.name}`,
+            middle: varietyAndGrade,
+            suffix: packSuffix,
+            maxLen: 200
+          });
+          const variantTitle = this._buildBoundedSpecTitle({
+            prefix: brandDisplay,
+            middle: varietyAndGrade,
+            suffix: packSuffix,
+            maxLen: 255
+          });
+          for (let attempt = 0; attempt < 5; attempt++) {
+            const baseCode = specificationService.generateSpecCode(family.category_name, product.variety);
+            const specCode = attempt === 0
+              ? baseCode
+              : `${baseCode.slice(0, 14)}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+            try {
+              linkedSpecId = await productSpecRepo.create(
+                {
+                  product_id: baseProduct.id,
+                  category_id: sku.category_id,
+                  family_id: sku.family_id,
+                  supplier_id: supplierId,
+                  supplier_product_id: product.id,
+                  supplier_sku_id: sku.id,
+                  variant_title: variantTitle,
+                  spec_code: specCode,
+                  title,
+                  brand: product.brand || null,
+                  is_unbranded: product.is_unbranded,
+                  variety: product.variety,
+                  crop_year: product.crop_year || null,
+                  processing_method: product.processing_method || null,
+                  quality_grade: product.quality_grade || null,
+                  origin: product.origin || null,
+                  packaging_type: sku.packaging_type,
+                  pack_size: sku.pack_size,
+                  pack_unit: sku.pack_unit,
+                  purchasing_unit: sku.purchasing_unit,
+                  storage_requirements: sku.storage_requirements || null,
+                  shelf_life_days: sku.shelf_life_days || null,
+                  spec_attributes: mergedAttrs,
+                  spec_hash: specHash,
+                  approval_status: 'APPROVED',
+                  lifecycle_status: 'PUBLISHED',
+                  created_by: supplierId,
+                  approved_by: supplierId,
+                  approved_at: new Date()
+                },
+                connection
+              );
+              break;
+            } catch (createErr) {
+              const isSpecCodeDup = createErr?.code === 'ER_DUP_ENTRY' && String(createErr.message || '').includes('spec_code');
+              if (!isSpecCodeDup || attempt === 4) throw createErr;
+            }
+          }
         }
       }
 

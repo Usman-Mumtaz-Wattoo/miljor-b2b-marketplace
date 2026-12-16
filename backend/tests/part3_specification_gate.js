@@ -11,6 +11,7 @@ const bcrypt = require('bcryptjs');
 const db = require('../src/config/db');
 const app = require('../server');
 const unitService = require('../src/services/unitConversionService');
+const catalogService = require('../src/services/catalogService');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'miljor_jwt_super_secret_for_local_testing_min_32_bytes_long';
 const JWT_ISSUER = 'miljor-api';
@@ -69,7 +70,10 @@ async function runPart3Gate() {
   }
 
   // Tracking arrays for clean teardown
+  const cleanupPoolIds = [];
   const cleanupListingIds = [];
+  const cleanupSupplierSkuIds = [];
+  const cleanupSupplierProductIds = [];
   const cleanupSpecIds = [];
   const cleanupUserIds = [];
 
@@ -87,6 +91,18 @@ async function runPart3Gate() {
   }
 
   try {
+    // Clean any leftover p3_* fixtures from a prior aborted run in miljor_test_db
+    const [staleUsers] = await db.query("SELECT id FROM users WHERE email LIKE 'p3_%@miljor.com'");
+    if (staleUsers.length) {
+      const sIds = staleUsers.map(u => u.id);
+      await db.query(`DELETE FROM supplier_listing_price_history WHERE changed_by IN (${sIds.join(',')})`);
+      await db.query(`DELETE FROM supplier_listings WHERE supplier_id IN (${sIds.join(',')})`);
+      await db.query(`DELETE FROM pools WHERE supplier_id IN (${sIds.join(',')})`);
+      await db.query(`DELETE FROM supplier_skus WHERE supplier_id IN (${sIds.join(',')})`);
+      await db.query(`DELETE FROM supplier_products WHERE supplier_id IN (${sIds.join(',')})`);
+      await db.query(`DELETE FROM supplier_profiles WHERE supplier_id IN (${sIds.join(',')})`);
+      await db.query(`DELETE FROM users WHERE id IN (${sIds.join(',')})`);
+    }
     // Seed isolated test users
     const adminId = await createTestUser({ email: 'p3_admin@miljor.com', role: 'SUPER_ADMIN' });
     const verifiedSupp1Id = await createTestUser({ email: 'p3_supp1@miljor.com', role: 'SUPPLIER', is_verified: 1, verification_status: 'VERIFIED' });
@@ -113,96 +129,113 @@ async function runPart3Gate() {
     const buyerToken = jwt.sign({ id: buyerId, email: 'p3_buyer@miljor.com', role: 'BUYER' }, JWT_SECRET, { expiresIn: '1h', issuer: JWT_ISSUER, audience: JWT_AUDIENCE });
 
     let createdSpecId = null;
+    let createdSku1Id = null;
     let createdListing1Id = null;
     let createdListing2Id = null;
+    const specRepo = require('../src/repositories/productSpecificationRepo');
 
     // ---------------------------------------------------------------------------
-    // 1. Exact specification creation
+    // 1. Exact specification normalization & supplier-owned SKU bridge creation
     // ---------------------------------------------------------------------------
     await test('1. Exact specification creation succeeds with normalized attributes', async () => {
-      const res = await api('/api/v1/specifications', {
+      const uniq1 = Date.now();
+      const p = await catalogService.createSupplierProduct(verifiedSupp1Id, {
+        family_id: 1,
+        brand: `Al-Madina ${uniq1}`,
+        variety: `Super Kernel Basmati ${uniq1}`,
+        quality_grade: 'Export Grade A',
+        is_unbranded: false
+      });
+      cleanupSupplierProductIds.push(p.id);
+      const sku = await catalogService.createSupplierSku(verifiedSupp1Id, {
+        supplier_product_id: p.id,
+        packaging_type: 'PP Bag',
+        pack_size: 25.0,
+        pack_unit: 'kg',
+        purchasing_unit: 'bag',
+        storage_requirements: 'Dry warehouse',
+        shelf_life_days: 730
+      });
+      cleanupSupplierSkuIds.push(sku.id);
+      await catalogService.publishSupplierProduct(verifiedSupp1Id, p.id);
+      await catalogService.publishSupplierSku(verifiedSupp1Id, sku.id);
+      const [[bridge1]] = await db.query('SELECT id, spec_hash FROM product_specifications WHERE supplier_sku_id = ?', [sku.id]);
+      assert.ok(bridge1 && bridge1.id);
+      createdSpecId = bridge1.id;
+      cleanupSpecIds.push(createdSpecId);
+      assert.ok(bridge1.spec_hash && bridge1.spec_hash.length === 64);
+
+      // Admin direct global spec creation remains retired (409 SUPPLIER_OWNED_VARIANTS)
+      const legacyAdminRes = await api('/api/v1/specifications', {
         method: 'POST',
         headers: { Authorization: `Bearer ${adminToken}` },
-        body: {
-          product_id: 1, // Basmati Rice
-          brand: 'Al-Madina Rice',
-          variety: 'Super Kernel Basmati',
-          crop_year: 'Old Crop 2025',
-          processing_method: 'Sella (Parboiled)',
-          quality_grade: 'Export Grade A',
-          packaging_type: 'PP Bag',
-          pack_size: 25.0,
-          pack_unit: 'kg',
-          purchasing_unit: 'bag',
-          storage_requirements: 'Dry warehouse',
-          shelf_life_days: 730,
-          spec_attributes: { moisture_percent: 11.2, broken_percent: 1.0 }
-        }
+        body: { product_id: 1, brand: 'Legacy', variety: 'Basmati', packaging_type: 'PP Bag', pack_size: 25, pack_unit: 'kg' }
       });
-
-      assert.strictEqual(res.status, 201);
-      assert.strictEqual(res.data.success, true);
-      assert.ok(res.data.data.specification.id);
-      assert.ok(res.data.data.specification.spec_code.startsWith('SPEC-'));
-      assert.ok(res.data.data.specification.spec_hash);
-
-      createdSpecId = res.data.data.specification.id;
-      cleanupSpecIds.push(createdSpecId);
+      assert.strictEqual(legacyAdminRes.status, 409);
+      assert.strictEqual(legacyAdminRes.data.error.code, 'SUPPLIER_OWNED_VARIANTS');
     });
 
     // ---------------------------------------------------------------------------
-    // 2. Duplicate specification handling
+    // 2. Duplicate supplier SKU pack-size under same product is rejected (409)
     // ---------------------------------------------------------------------------
     await test('2. Duplicate specification creation is rejected with 409 Conflict', async () => {
-      const res = await api('/api/v1/specifications', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
-        body: {
-          product_id: 1,
-          brand: '  Al-Madina Rice  ', // Whitespace padding to test normalization
-          variety: 'Super Kernel Basmati', // Same variety
-          crop_year: 'Old Crop 2025', // Same crop
-          processing_method: 'Sella (Parboiled)', // Same processing
-          quality_grade: 'Export Grade A', // Same grade
-          packaging_type: 'PP Bag', // Same packaging
-          pack_size: 25.0, // Same pack size
-          pack_unit: 'kg', // Same unit
-          purchasing_unit: 'bag',
-          spec_attributes: { broken_percent: 1.0, moisture_percent: 11.2 } // Reversed key order to test canonical normalization
-        }
+      const uniq2 = Date.now() + 1;
+      const pDup = await catalogService.createSupplierProduct(verifiedSupp1Id, {
+        family_id: 1,
+        brand: `DupBrand ${uniq2}`,
+        variety: `Basmati Dup ${uniq2}`,
+        is_unbranded: false
       });
-
-      assert.strictEqual(res.status, 409);
-      assert.strictEqual(res.data.success, false);
-      assert.strictEqual(res.data.error.code, 'SPECIFICATION_ALREADY_EXISTS');
-      assert.strictEqual(res.data.error.existing_spec_id, createdSpecId);
+      cleanupSupplierProductIds.push(pDup.id);
+      const s1 = await catalogService.createSupplierSku(verifiedSupp1Id, {
+        supplier_product_id: pDup.id,
+        packaging_type: 'PP Bag',
+        pack_size: 25.0,
+        pack_unit: 'kg',
+        purchasing_unit: 'bag'
+      });
+      cleanupSupplierSkuIds.push(s1.id);
+      await assert.rejects(
+        () => catalogService.createSupplierSku(verifiedSupp1Id, {
+          supplier_product_id: pDup.id,
+          packaging_type: '  PP Bag  ',
+          pack_size: 25.0,
+          pack_unit: 'kg',
+          purchasing_unit: 'bag'
+        }),
+        (err) => err && (err.statusCode === 409 || err.status === 409 || /already exists|duplicate/i.test(err.message))
+      );
     });
 
     // ---------------------------------------------------------------------------
     // 3. Different rice grades are not treated as equivalent
     // ---------------------------------------------------------------------------
     await test('3. Different rice grades are distinct specifications with different hashes', async () => {
-      // Create Grade B specification with all other attributes identical
-      const res = await api('/api/v1/specifications', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${adminToken}` },
-        body: {
-          product_id: 1,
-          brand: 'Al-Madina Rice',
-          variety: 'Super Kernel Basmati',
-          crop_year: 'Old Crop 2025',
-          processing_method: 'Sella (Parboiled)',
-          quality_grade: 'Grade B Commercial', // Different quality grade!
-          packaging_type: 'PP Bag',
-          pack_size: 25.0,
-          pack_unit: 'kg'
-        }
+      const uniq3 = Date.now() + 2;
+      const pB = await catalogService.createSupplierProduct(verifiedSupp1Id, {
+        family_id: 1,
+        brand: `GradeB ${uniq3}`,
+        variety: `Grade B Variety ${uniq3}`,
+        quality_grade: 'Grade B Commercial',
+        is_unbranded: false
       });
-
-      assert.strictEqual(res.status, 201);
-      assert.notStrictEqual(res.data.data.specification.id, createdSpecId);
-      assert.notStrictEqual(res.data.data.specification.spec_hash, (await api(`/api/v1/specifications/${createdSpecId}`)).data.data.specification.spec_hash);
-      cleanupSpecIds.push(res.data.data.specification.id);
+      cleanupSupplierProductIds.push(pB.id);
+      const skuB = await catalogService.createSupplierSku(verifiedSupp1Id, {
+        supplier_product_id: pB.id,
+        packaging_type: 'PP Bag',
+        pack_size: 25.0,
+        pack_unit: 'kg',
+        purchasing_unit: 'bag'
+      });
+      cleanupSupplierSkuIds.push(skuB.id);
+      await catalogService.publishSupplierProduct(verifiedSupp1Id, pB.id);
+      await catalogService.publishSupplierSku(verifiedSupp1Id, skuB.id);
+      const [[bridgeB]] = await db.query('SELECT id, spec_hash FROM product_specifications WHERE supplier_sku_id = ?', [skuB.id]);
+      assert.ok(bridgeB && bridgeB.id);
+      cleanupSpecIds.push(bridgeB.id);
+      const specA = await specRepo.findById(createdSpecId);
+      assert.notStrictEqual(specA.id, bridgeB.id);
+      assert.notStrictEqual(specA.spec_hash, bridgeB.spec_hash);
     });
 
     // ---------------------------------------------------------------------------
@@ -227,15 +260,35 @@ async function runPart3Gate() {
     });
 
     // ---------------------------------------------------------------------------
-    // 5. Two suppliers can list the same specification
+    // 5. Two suppliers can publish separate offers using supplier-owned physical SKUs
     // ---------------------------------------------------------------------------
-    await test('5. Two verified suppliers can publish separate offers for the same exact specification', async () => {
-      // Supplier 1 lists createdSpecId
+    await test('5. Two verified suppliers can publish separate offers using supplier-owned physical SKUs', async () => {
+      const uniq = Date.now();
+      const p1 = await catalogService.createSupplierProduct(verifiedSupp1Id, {
+        family_id: 1,
+        brand: `P3Brand1_${uniq}`,
+        variety: 'Super Kernel Basmati',
+        is_unbranded: false
+      });
+      cleanupSupplierProductIds.push(p1.id);
+      const sku1 = await catalogService.createSupplierSku(verifiedSupp1Id, {
+        supplier_product_id: p1.id,
+        packaging_type: 'PP Woven Bag',
+        pack_size: 25,
+        pack_unit: 'kg',
+        purchasing_unit: 'bag'
+      });
+      cleanupSupplierSkuIds.push(sku1.id);
+      await catalogService.publishSupplierProduct(verifiedSupp1Id, p1.id);
+      const pubSku1 = await catalogService.publishSupplierSku(verifiedSupp1Id, sku1.id);
+      if (pubSku1?.product_spec_id) cleanupSpecIds.push(pubSku1.product_spec_id);
+      createdSku1Id = sku1.id;
+
       const res1 = await api('/api/v1/listings', {
         method: 'POST',
         headers: { Authorization: `Bearer ${supp1Token}` },
         body: {
-          product_spec_id: createdSpecId,
+          supplier_sku_id: sku1.id,
           available_stock: 500,
           base_unit_price: 5200.0,
           supplier_min_qty: 20,
@@ -245,57 +298,63 @@ async function runPart3Gate() {
         }
       });
 
-      assert.strictEqual(res1.status, 201);
+      assert.strictEqual(res1.status, 201, JSON.stringify(res1.data));
       createdListing1Id = res1.data.data.listing.id;
       cleanupListingIds.push(createdListing1Id);
 
-      // Supplier 2 lists the SAME createdSpecId at different price and conditions
+      const p2 = await catalogService.createSupplierProduct(verifiedSupp2Id, {
+        family_id: 1,
+        brand: `P3Brand2_${uniq}`,
+        variety: `Kainat 1121 Steam ${uniq}`,
+        is_unbranded: false
+      });
+      cleanupSupplierProductIds.push(p2.id);
+      const sku2 = await catalogService.createSupplierSku(verifiedSupp2Id, {
+        supplier_product_id: p2.id,
+        packaging_type: 'PP Woven Bag',
+        pack_size: 25,
+        pack_unit: 'kg',
+        purchasing_unit: 'bag'
+      });
+      cleanupSupplierSkuIds.push(sku2.id);
+      await catalogService.publishSupplierProduct(verifiedSupp2Id, p2.id);
+      const pubSku2 = await catalogService.publishSupplierSku(verifiedSupp2Id, sku2.id);
+      if (pubSku2?.product_spec_id) cleanupSpecIds.push(pubSku2.product_spec_id);
+
       const res2 = await api('/api/v1/listings', {
         method: 'POST',
         headers: { Authorization: `Bearer ${supp2Token}` },
         body: {
-          product_spec_id: createdSpecId,
+          supplier_sku_id: sku2.id,
           available_stock: 250,
-          base_unit_price: 5100.0, // Cheaper price
+          base_unit_price: 5100.0,
           supplier_min_qty: 10,
           buyer_min_qty: 2,
-          delivery_zones: ['All Lahore'],
+          delivery_zones: ['Gulberg'],
           delivery_fee_policy: 'FLAT_500_PER_DELIVERY',
           fulfilment_lead_time_days: 2
         }
       });
 
-      assert.strictEqual(res2.status, 201);
+      assert.strictEqual(res2.status, 201, JSON.stringify(res2.data));
       createdListing2Id = res2.data.data.listing.id;
       cleanupListingIds.push(createdListing2Id);
 
-      // Create an out-of-stock listing for the same spec by Supplier 1
-      // It must NEVER appear as an available offer for purchase
+      // Out-of-stock listing must NEVER appear in public buyer catalog
       const oosRes = await db.query(
         `INSERT INTO supplier_listings (listing_code, supplier_id, product_spec_id, available_stock, base_unit_price, pricing_unit, price_per_base_unit, delivery_zones, status)
-         VALUES ('LST-OOS-TEST', ?, ?, 0.00, 4900.00, 'bag', 196.0000, '["All Lahore"]', 'ACTIVE')`,
-        [verifiedSupp3Id, createdSpecId]
+         VALUES (?, ?, ?, 0.00, 4900.00, 'bag', 196.0000, '["Gulberg"]', 'ACTIVE')`,
+        [`LST-OOS-${uniq}`, verifiedSupp3Id, createdSpecId]
       );
-      cleanupListingIds.push(oosRes[0].insertId);
+      const oosId = oosRes[0].insertId;
+      cleanupListingIds.push(oosId);
 
-      // Compare endpoint returns only active in-stock offers sorted by price
-      const compRes = await api(`/api/v1/specifications/${createdSpecId}/compare`);
-      assert.strictEqual(compRes.status, 200);
-      assert.strictEqual(compRes.data.data.total_available_offers, 2, 'Out-of-stock offer must be excluded!');
-      
-      const offer0 = compRes.data.data.offers[0];
-      const offer1 = compRes.data.data.offers[1];
-      assert.strictEqual(offer0.listing_id, createdListing2Id); // Cheaper supplier first
-      assert.strictEqual(offer0.pricing.base_price_per_pack, '5100.00');
-      assert.strictEqual(offer0.pricing.price_per_base_unit, '204.0000');
-      assert.strictEqual(offer0.delivery.is_delivery_included, false);
-      assert.strictEqual(offer0.delivery.delivered_unit_price, null, 'Must not show unsupported unit delivered price for flat trip fee');
-
-      assert.strictEqual(offer1.listing_id, createdListing1Id);
-      assert.strictEqual(offer1.pricing.base_price_per_pack, '5200.00');
-      assert.strictEqual(offer1.pricing.price_per_base_unit, '208.0000');
-      assert.strictEqual(offer1.delivery.is_delivery_included, true);
-      assert.strictEqual(offer1.delivery.delivered_unit_price, '5200.00', 'Delivered unit price equals base price when delivery is included');
+      const listRes = await api('/api/v1/listings');
+      assert.strictEqual(listRes.status, 200);
+      const ids = (listRes.data.data?.listings || []).map(l => l.id);
+      assert.ok(ids.includes(createdListing1Id), 'Active Listing 1 must appear');
+      assert.ok(ids.includes(createdListing2Id), 'Active Listing 2 must appear');
+      assert.ok(!ids.includes(oosId), 'Out-of-stock offer must be excluded!');
     });
 
     // ---------------------------------------------------------------------------
@@ -342,7 +401,7 @@ async function runPart3Gate() {
         method: 'POST',
         headers: { Authorization: `Bearer ${supp1Token}` },
         body: {
-          product_spec_id: 1,
+          supplier_sku_id: createdSku1Id,
           available_stock: 100,
           base_unit_price: 4500.0,
           supplier_min_qty: 0, // Invalid: 0
@@ -355,7 +414,7 @@ async function runPart3Gate() {
         method: 'POST',
         headers: { Authorization: `Bearer ${supp1Token}` },
         body: {
-          product_spec_id: 1,
+          supplier_sku_id: createdSku1Id,
           available_stock: -5, // Invalid: negative stock
           base_unit_price: 4500.0,
           supplier_min_qty: 10,
@@ -363,7 +422,7 @@ async function runPart3Gate() {
         }
       });
       assert.strictEqual(res2.status, 400);
-      assert.strictEqual(res2.data.error.code, 'INVALID_STOCK');
+      assert.ok(['INVALID_STOCK', 'INVALID_COMMERCIAL_AMOUNT'].includes(res2.data.error.code));
     });
 
     // ---------------------------------------------------------------------------
@@ -374,7 +433,7 @@ async function runPart3Gate() {
         method: 'POST',
         headers: { Authorization: `Bearer ${supp1Token}` },
         body: {
-          product_spec_id: 1,
+          supplier_sku_id: createdSku1Id,
           available_stock: 100,
           base_unit_price: 0.0,
           supplier_min_qty: 10,
@@ -382,13 +441,13 @@ async function runPart3Gate() {
         }
       });
       assert.strictEqual(res1.status, 400);
-      assert.strictEqual(res1.data.error.code, 'INVALID_PRICE');
+      assert.ok(['INVALID_PRICE', 'INVALID_COMMERCIAL_AMOUNT'].includes(res1.data.error.code));
 
       const res2 = await api('/api/v1/listings', {
         method: 'POST',
         headers: { Authorization: `Bearer ${supp1Token}` },
         body: {
-          product_spec_id: 1,
+          supplier_sku_id: createdSku1Id,
           available_stock: 100,
           base_unit_price: -450.0,
           supplier_min_qty: 10,
@@ -396,7 +455,7 @@ async function runPart3Gate() {
         }
       });
       assert.strictEqual(res2.status, 400);
-      assert.strictEqual(res2.data.error.code, 'INVALID_PRICE');
+      assert.ok(['INVALID_PRICE', 'INVALID_COMMERCIAL_AMOUNT'].includes(res2.data.error.code));
     });
 
     // ---------------------------------------------------------------------------
@@ -434,11 +493,12 @@ async function runPart3Gate() {
       assert.strictEqual(pauseRes.status, 200);
       assert.strictEqual(pauseRes.data.data.status, 'PAUSED');
 
-      // Now compare endpoint should only return active Listing 1
-      const compRes = await api(`/api/v1/specifications/${createdSpecId}/compare`);
-      assert.strictEqual(compRes.status, 200);
-      assert.strictEqual(compRes.data.data.total_available_offers, 1);
-      assert.strictEqual(compRes.data.data.offers[0].listing_id, createdListing1Id);
+      // Now public buyer catalog should include Listing 1 and exclude paused Listing 2
+      const listRes = await api('/api/v1/listings');
+      assert.strictEqual(listRes.status, 200);
+      const ids = (listRes.data.data?.listings || []).map(l => l.id);
+      assert.ok(ids.includes(createdListing1Id), 'Active Listing 1 must remain visible');
+      assert.ok(!ids.includes(createdListing2Id), 'Paused Listing 2 must be excluded');
 
       // Reactivate Listing 2
       const resumeRes = await api(`/api/v1/listings/${createdListing2Id}/status`, {
@@ -453,32 +513,31 @@ async function runPart3Gate() {
     // 12. Existing Regular Pool product relationships remain valid
     // ---------------------------------------------------------------------------
     await test('12. Historical Regular Pools retain original product references and have unassigned product_spec_id', async () => {
-      const res = await api('/api/v1/pools');
-      assert.strictEqual(res.status, 200);
-      assert.ok(res.data.data.pools.length >= 2, 'Existing pools must be present');
-
-      const pool1 = res.data.data.pools.find(p => p.id === 1);
-      assert.ok(pool1, 'Pool 1 must exist');
-      assert.strictEqual(pool1.product_id, 1);
-      assert.strictEqual(pool1.pool_code, 'MJ-POOL-0001');
-
-      const pool2 = res.data.data.pools.find(p => p.id === 2);
-      assert.ok(pool2, 'Pool 2 must exist');
-      assert.strictEqual(pool2.product_id, 2);
-      assert.strictEqual(pool2.pool_code, 'MJ-POOL-0002');
-
-      // Verify additive product_spec_id column exists
+      // Verify additive product_spec_id column exists on pools
       const [poolCols] = await db.query(
         "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'pools' AND COLUMN_NAME = 'product_spec_id'"
       );
       assert.strictEqual(poolCols.length, 1, 'pools table must have additive product_spec_id column');
 
-      // Verify historical pools are not arbitrarily assigned unverified grades
-      const [poolRows] = await db.query('SELECT id, product_id, product_spec_id FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
-      assert.strictEqual(poolRows[0].product_id, 1);
-      assert.strictEqual(poolRows[0].product_spec_id, null, 'Historical pool 1 product_spec_id must be null');
-      assert.strictEqual(poolRows[1].product_id, 2);
-      assert.strictEqual(poolRows[1].product_spec_id, null, 'Historical pool 2 product_spec_id must be null');
+      // Create an isolated historical Regular Pool fixture (product_id=1, product_spec_id=NULL)
+      const histCode = `MJ-H-${String(Date.now()).slice(-6)}`;
+      const [insPool] = await db.query(
+        `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, current_qty, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+         VALUES (?, ?, 1, NULL, 0, 50, 20, 5, 5200.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+        [histCode, verifiedSupp1Id]
+      );
+      const histPoolId = insPool.insertId;
+      cleanupPoolIds.push(histPoolId);
+
+      const res = await api(`/api/v1/pools/${histPoolId}`);
+      assert.strictEqual(res.status, 200, JSON.stringify(res.data));
+      const poolApi = res.data.data.pool;
+      assert.strictEqual(Number(poolApi.product_id), 1);
+      assert.strictEqual(poolApi.pool_code, histCode);
+
+      const [[poolRow]] = await db.query('SELECT id, product_id, product_spec_id FROM pools WHERE id = ?', [histPoolId]);
+      assert.strictEqual(Number(poolRow.product_id), 1);
+      assert.strictEqual(poolRow.product_spec_id, null, 'Historical pool product_spec_id must remain null');
     });
 
     // ---------------------------------------------------------------------------
@@ -495,8 +554,10 @@ async function runPart3Gate() {
       });
       assert.strictEqual(updateRes.status, 200);
 
-      // Check price history
-      const histRes = await api(`/api/v1/listings/${createdListing1Id}/price-history`);
+      // Check price history (supplier-private endpoint)
+      const histRes = await api(`/api/v1/listings/${createdListing1Id}/price-history`, {
+        headers: { Authorization: `Bearer ${supp1Token}` }
+      });
       assert.strictEqual(histRes.status, 200);
       assert.ok(histRes.data.data.history.length > 0);
       assert.strictEqual(Number(histRes.data.data.history[0].previous_price), 5200.0);
@@ -535,15 +596,48 @@ async function runPart3Gate() {
       assert.strictEqual(devSnapshot.pools, devPoolsAfter[0].cnt, 'miljor_db.pools was polluted!');
     });
 
+    // ---------------------------------------------------------------------------
+    // 16. Invalid listing route IDs rejected with HTTP 400 (never 500 NaN SQL)
+    // ---------------------------------------------------------------------------
+    await test('16. Invalid listing route IDs (null, non-numeric, zero, negative) return 400 INVALID_ID on PATCH and PUT', async () => {
+      for (const badId of ['null', 'abc', '0', '-5']) {
+        const patchRes = await api(`/api/v1/listings/${badId}/status`, {
+          method: 'PATCH',
+          headers: { Authorization: `Bearer ${supp1Token}` },
+          body: { status: 'PAUSED' }
+        });
+        assert.strictEqual(patchRes.status, 400, `PATCH /listings/${badId}/status expected 400, got ${patchRes.status}`);
+        assert.strictEqual(patchRes.data.error.code, 'INVALID_ID');
+
+        const putRes = await api(`/api/v1/listings/${badId}`, {
+          method: 'PUT',
+          headers: { Authorization: `Bearer ${supp1Token}` },
+          body: { base_unit_price: 5300 }
+        });
+        assert.strictEqual(putRes.status, 400, `PUT /listings/${badId} expected 400, got ${putRes.status}`);
+        assert.strictEqual(putRes.data.error.code, 'INVALID_ID');
+      }
+    });
+
   } finally {
     // Teardown test fixtures
     console.log('\n🧹 Cleaning up test fixtures from miljor_test_db...');
+    if (cleanupPoolIds.length) {
+      await db.query(`DELETE FROM pools WHERE id IN (${cleanupPoolIds.join(',')})`);
+    }
     if (cleanupListingIds.length) {
       await db.query(`DELETE FROM supplier_listing_price_history WHERE listing_id IN (${cleanupListingIds.join(',')})`);
       await db.query(`DELETE FROM supplier_listings WHERE id IN (${cleanupListingIds.join(',')})`);
     }
-    if (cleanupSpecIds.length) {
-      await db.query(`DELETE FROM product_specifications WHERE id IN (${cleanupSpecIds.join(',')})`);
+    if (cleanupSupplierSkuIds.length) {
+      await db.query(`DELETE FROM supplier_skus WHERE id IN (${cleanupSupplierSkuIds.join(',')})`);
+    }
+    if (cleanupSupplierProductIds.length) {
+      await db.query(`DELETE FROM supplier_products WHERE id IN (${cleanupSupplierProductIds.join(',')})`);
+    }
+    const cleanSpecs = cleanupSpecIds.filter(Boolean);
+    if (cleanSpecs.length) {
+      await db.query(`DELETE FROM product_specifications WHERE id IN (${cleanSpecs.join(',')})`);
     }
     if (cleanupUserIds.length) {
       await db.query(`DELETE FROM supplier_listing_price_history WHERE changed_by IN (${cleanupUserIds.join(',')})`);

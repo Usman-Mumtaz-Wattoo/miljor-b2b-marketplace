@@ -16,6 +16,7 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 const db = require('../src/config/db');
 const app = require('../server');
+const { ReservationDepositService } = require('../src/services/reservationDepositService');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'miljor_dev_jwt_secret_key_2026';
 
@@ -58,6 +59,23 @@ async function runPart4C1ReservationMutationsGate() {
   console.log(`🔒 Test Suite Environment Verified: Active Database = '${activeDb}'`);
   assert.strictEqual(activeDb, 'miljor_test_db', 'Must execute strictly against miljor_test_db!');
 
+  const [histPoolsBefore] = await db.query('SELECT id, product_spec_id, supplier_listing_id, status, current_qty FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+  const [[ordersBeforeRow]] = await db.query('SELECT COUNT(*) as cnt FROM orders');
+  const [[orderPaymentsBeforeRow]] = await db.query('SELECT COUNT(*) as cnt FROM payments WHERE order_id IS NOT NULL');
+  const [[orderLedgerBeforeRow]] = await db.query('SELECT COUNT(*) as cnt FROM platform_ledger l JOIN payments p ON l.payment_id = p.id WHERE p.order_id IS NOT NULL');
+  const ordersBefore = Number(ordersBeforeRow.cnt);
+  const orderPaymentsBefore = Number(orderPaymentsBeforeRow.cnt);
+  const orderLedgerBefore = Number(orderLedgerBeforeRow.cnt);
+
+  // Disposable verified buyer 3 (replacing unverified id=7)
+  const b3Email = `p4c1_b3_${Date.now()}@miljor.test`;
+  const [b3Res] = await db.query(
+    `INSERT INTO users (full_name, email, phone, password_hash, role, verification_status, is_verified)
+     VALUES ('P4C1 Buyer 3', ?, '+923000004413', '$2b$10$dummyhash', 'BUYER', 'VERIFIED', 1)`,
+    [b3Email]
+  );
+  const dispBuyer3Id = b3Res.insertId;
+
   // Start ephemeral HTTP test server
   const server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, resolve));
@@ -65,7 +83,40 @@ async function runPart4C1ReservationMutationsGate() {
   const baseUrl = `http://localhost:${port}`;
 
   let reqCount = 0;
-  async function api(endpoint, options = {}) {
+  async function verifyTestDeposit(reservationId, buyerId) {
+    const [resRows] = await db.query('SELECT deposit_amount FROM reservations WHERE id = ?', [reservationId]);
+    const depositAmount = Number(resRows[0]?.deposit_amount || 0);
+    const trackerToken = `track_p4c1_${reservationId}_${Date.now().toString(36)}_${++reqCount}`;
+    let mockPaid = false;
+    const mockClient = {
+      createV3Session: async () => ({ trackerToken, rawResponse: { state: 'TRACKER_STARTED' } }),
+      createPassportToken: async () => `tbt_p4c1_${reservationId}`,
+      fetchTracker: async (token) => ({
+        data: {
+          token,
+          state: mockPaid ? 'PAID' : 'TRACKER_STARTED',
+          amount: depositAmount,
+          transaction: mockPaid ? { amount: depositAmount, currency: 'PKR', tracker: token } : null
+        }
+      })
+    };
+    await ReservationDepositService.initiateDepositCheckout({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      idempotencyKey: `DEP-INIT-P4C1-${reservationId}-${Date.now()}-${++reqCount}`,
+      mockClient
+    });
+    mockPaid = true;
+    const paidCheck = await ReservationDepositService.reconcileDepositPayment({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      mockClient
+    });
+    assert.strictEqual(paidCheck.verified, true);
+    return paidCheck;
+  }
+
+  async function rawApi(endpoint, options = {}) {
     const url = `${baseUrl}${endpoint}`;
     const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
     if ((options.method === 'POST' || options.method === 'PUT' || options.method === 'PATCH') && !headers['x-idempotency-key'] && !options.skipIdempotency) {
@@ -80,11 +131,27 @@ async function runPart4C1ReservationMutationsGate() {
     return { status: res.status, body: data };
   }
 
+  async function api(endpoint, options = {}) {
+    const res = await rawApi(endpoint, options);
+    const method = (options.method || 'GET').toUpperCase();
+    if (
+      !options.skipDepositVerify &&
+      method === 'POST' &&
+      endpoint === '/api/v1/reservations' &&
+      res.status === 201 &&
+      res.body?.data?.reservation?.status === 'PENDING_DEPOSIT'
+    ) {
+      await verifyTestDeposit(res.body.data.reservation.id, res.body.data.reservation.buyer_id);
+      res.body.data.reservation.status = 'RESERVED';
+    }
+    return res;
+  }
+
   // Tokens
   const supplier1Token = generateToken(2, 'SUPPLIER', 'VERIFIED'); // Tariq Mehmood
   const buyer1Token = generateToken(5, 'BUYER', 'UNVERIFIED'); // Asif Khan
   const buyer2Token = generateToken(6, 'BUYER', 'UNVERIFIED'); // Bilal Ahmed
-  const buyer3Token = generateToken(7, 'BUYER', 'UNVERIFIED'); // Usman Tariq
+  const buyer3Token = generateToken(dispBuyer3Id, 'BUYER', 'VERIFIED'); // Disposable Verified Buyer 3
   const adminToken = generateToken(1, 'SUPER_ADMIN', 'VERIFIED');
 
   // Track created fixtures for thorough cleanup
@@ -625,9 +692,19 @@ async function runPart4C1ReservationMutationsGate() {
 
     // Test 22: Historical legacy pool rejected (OBS-24)
     try {
-      // Historical pool 1 has product_spec_id = NULL. Insert dummy reservation in DB to test mutation guard
+      // Create a disposable historical legacy pool with product_spec_id = NULL to test mutation guard
+      const legCode = `LG-${Date.now().toString(36)}`;
+      const [legPoolRes] = await db.query(
+        `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, supplier_listing_id, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+         VALUES (?, 2, 1, NULL, NULL, 25, 10, 2, 5000.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+        [legCode]
+      );
+      const legPoolId = legPoolRes.insertId;
+      createdPoolIds.push(legPoolId);
+
       const [rLegacy] = await db.query(
-        "INSERT INTO reservations (reservation_code, pool_id, buyer_id, quantity, unit_price, total_price, status) VALUES ('LEGACY-RES-1', 1, 5, 10, 5000, 50000, 'RESERVED')"
+        "INSERT INTO reservations (reservation_code, pool_id, buyer_id, quantity, unit_price, total_price, status) VALUES (?, ?, 5, 10, 5000, 50000, 'RESERVED')",
+        [`LGR-${Date.now().toString(36)}`, legPoolId]
       );
       createdReservationIds.push(rLegacy.insertId);
 
@@ -899,8 +976,8 @@ async function runPart4C1ReservationMutationsGate() {
       const [mismatchRows] = await db.query(`
         SELECT p.id, p.current_qty, COALESCE(SUM(r.quantity), 0) AS actual_sum
         FROM pools p
-        LEFT JOIN reservations r ON p.id = r.pool_id AND r.status NOT IN ('CANCELLED', 'EXPIRED')
-        WHERE p.id IN (?)
+        LEFT JOIN reservations r ON p.id = r.pool_id AND r.status IN ('RESERVED', 'CONFIRMED', 'PAID')
+        WHERE p.id IN (?) AND p.product_spec_id IS NOT NULL
         GROUP BY p.id
         HAVING p.current_qty != actual_sum
       `, [createdPoolIds]);
@@ -1404,7 +1481,7 @@ async function runPart4C1ReservationMutationsGate() {
     // Test 49: No extra supplier inventory allocation rows created on quantity changes
     try {
       const [allocRows] = await db.query('SELECT COUNT(*) as cnt FROM supplier_inventory_allocations');
-      const [pubPools] = await db.query("SELECT COUNT(*) as cnt FROM pools WHERE id IN (?) AND status != 'DRAFT'", [createdPoolIds]);
+      const [pubPools] = await db.query("SELECT COUNT(*) as cnt FROM pools WHERE id IN (?) AND status != 'DRAFT' AND product_spec_id IS NOT NULL", [createdPoolIds]);
       // Number of allocations must exactly equal number of published pools (1 per published pool)
       assert.strictEqual(Number(allocRows[0].cnt), Number(pubPools[0].cnt));
       pass('49. Quantity updates consume internal pool capacity without creating duplicate supplier inventory allocations');
@@ -1422,28 +1499,24 @@ async function runPart4C1ReservationMutationsGate() {
     // Test 51: No premature order creation
     try {
       const [orderRows] = await db.query('SELECT COUNT(*) as cnt FROM orders');
-      assert.strictEqual(Number(orderRows[0].cnt), 0);
+      assert.strictEqual(Number(orderRows[0].cnt), ordersBefore);
       pass('51. Strict commercial boundary: Zero orders created during reservation modification/cancellation');
     } catch (e) { fail('51. No premature orders', e); }
 
-    // Test 52: No payment / refund / ledger writes
+    // Test 52: No order payment / refund / order ledger writes
     try {
-      const [pRows] = await db.query('SELECT COUNT(*) as cnt FROM payments');
-      const [lRows] = await db.query('SELECT COUNT(*) as cnt FROM platform_ledger');
-      assert.strictEqual(Number(pRows[0].cnt), 0);
-      assert.strictEqual(Number(lRows[0].cnt), 0);
-      pass('52. Strict financial boundary: Zero payments, refunds, or platform ledger records written');
+      const [pRows] = await db.query('SELECT COUNT(*) as cnt FROM payments WHERE order_id IS NOT NULL');
+      const [lRows] = await db.query('SELECT COUNT(*) as cnt FROM platform_ledger l JOIN payments p ON l.payment_id = p.id WHERE p.order_id IS NOT NULL');
+      assert.strictEqual(Number(pRows[0].cnt), orderPaymentsBefore);
+      assert.strictEqual(Number(lRows[0].cnt), orderLedgerBefore);
+      pass('52. Strict financial boundary: Zero order payments, refunds, or order ledger records written');
     } catch (e) { fail('52. No payments or ledger writes', e); }
 
     // Test 53: Historical records and legacy pools preserved
     try {
-      const [histPools] = await db.query('SELECT id, product_spec_id, supplier_listing_id FROM pools WHERE id IN (1, 2)');
-      assert.strictEqual(histPools.length, 2);
-      for (const p of histPools) {
-        assert.strictEqual(p.product_spec_id, null);
-        assert.strictEqual(p.supplier_listing_id, null);
-      }
-      pass('53. Historical legacy pools 1 & 2 remain untouched, compatible, and uncorrupted');
+      const [histPoolsAfter] = await db.query('SELECT id, product_spec_id, supplier_listing_id, status, current_qty FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+      assert.deepStrictEqual(histPoolsAfter, histPoolsBefore);
+      pass('53. Historical pools 1 & 2 remain untouched, compatible, and uncorrupted');
     } catch (e) { fail('53. Historical records preserved', e); }
 
     // Test 54: Database rollback leaves no partial modifications
@@ -1462,10 +1535,14 @@ async function runPart4C1ReservationMutationsGate() {
     // Clean up test fixtures BEFORE running regression suites
     // =========================================================================
     if (createdReservationIds.length > 0) {
+      await db.query('DELETE FROM payment_attempts WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
+      await db.query('DELETE FROM payments WHERE reservation_id IN (?)', [createdReservationIds]);
+      await db.query('DELETE FROM reservation_events WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
       await db.query('DELETE FROM reservation_mutation_history WHERE reservation_id IN (?)', [createdReservationIds]);
       await db.query('DELETE FROM reservations WHERE id IN (?)', [createdReservationIds]);
       createdReservationIds.length = 0;
     }
+    await db.query("DELETE FROM users WHERE id = ? AND email LIKE 'p4c1_b3_%@miljor.test'", [dispBuyer3Id]);
     if (createdPoolIds.length > 0) {
       await db.query('DELETE FROM pool_price_tiers WHERE pool_id IN (?)', [createdPoolIds]);
       await db.query("DELETE FROM supplier_inventory_allocations WHERE reference_id IN (?) AND allocation_type = 'REGULAR_POOL'", [createdPoolIds]);
@@ -1493,9 +1570,13 @@ async function runPart4C1ReservationMutationsGate() {
   } finally {
     try {
       if (createdReservationIds.length > 0) {
+        await db.query('DELETE FROM payment_attempts WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
+        await db.query('DELETE FROM payments WHERE reservation_id IN (?)', [createdReservationIds]);
+        await db.query('DELETE FROM reservation_events WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
         await db.query('DELETE FROM reservation_mutation_history WHERE reservation_id IN (?)', [createdReservationIds]);
         await db.query('DELETE FROM reservations WHERE id IN (?)', [createdReservationIds]);
       }
+      await db.query("DELETE FROM users WHERE id = ? AND email LIKE 'p4c1_b3_%@miljor.test'", [dispBuyer3Id]);
       if (createdPoolIds.length > 0) {
         await db.query('DELETE FROM pool_price_tiers WHERE pool_id IN (?)', [createdPoolIds]);
         await db.query("DELETE FROM supplier_inventory_allocations WHERE reference_id IN (?) AND allocation_type = 'REGULAR_POOL'", [createdPoolIds]);

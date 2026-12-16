@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { buildApiUrl } from '../api/config';
+import apiClient from '../api/client';
 import { AppShell } from '../components/layout/AppShell';
 import {
   Check,
@@ -18,6 +18,7 @@ import {
   Clock
 } from 'lucide-react';
 import { toast } from 'react-toastify';
+import { getCanonicalPlanName, formatPlanMonthlyPrice } from '../utils/subscriptionPlans';
 
 const PLAN_VISUALS = {
   STARTER: {
@@ -80,27 +81,13 @@ export const SupplierSubscriptionPage = () => {
     try {
       setLoading(true);
       setLoadError('');
-      const [plansRes, subRes] = await Promise.all([
-        fetch(buildApiUrl('/supplier/subscription/plans'), {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
-        fetch(buildApiUrl('/supplier/subscription'), {
-          headers: { Authorization: `Bearer ${token}` },
-        }),
+      const [plansResp, subResp] = await Promise.all([
+        apiClient.get('/supplier/subscription/plans'),
+        apiClient.get('/supplier/subscription'),
       ]);
 
-      const plansBody = await plansRes.json().catch(() => ({}));
-      const subBody = await subRes.json().catch(() => ({}));
-
-      if (plansRes.status === 401 || subRes.status === 401) {
-        throw new Error('Your session has expired. Please sign in again to manage your subscription.');
-      }
-      if (!plansRes.ok) {
-        throw new Error(plansBody.error?.message || 'Unable to load subscription plans.');
-      }
-      if (!subRes.ok) {
-        throw new Error(subBody.error?.message || 'Unable to load your subscription status.');
-      }
+      const plansBody = plansResp.data || {};
+      const subBody = subResp.data || {};
 
       const loadedPayments = subBody.data?.payments || [];
       setPlans(plansBody.data?.plans || []);
@@ -113,7 +100,11 @@ export const SupplierSubscriptionPage = () => {
         return match && ['PENDING', 'INITIATED'].includes(match.status) ? prev : null;
       });
     } catch (err) {
-      setLoadError(err.message || 'Failed to load subscription details.');
+      const status = err.response?.status;
+      const errMsg = status === 401
+        ? 'Your session has expired. Please sign in again to manage your subscription.'
+        : (err.response?.data?.error?.message || err.message || 'Failed to load subscription details.');
+      setLoadError(errMsg);
       setSubscription(null);
     } finally {
       setLoading(false);
@@ -151,32 +142,15 @@ export const SupplierSubscriptionPage = () => {
       try {
         setVerifyingTracker(true);
         if (paymentStatus === 'cancelled' && orderCode) {
-          await fetch(buildApiUrl('/supplier/subscription/cancel'), {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`,
-            },
-            body: JSON.stringify({ order_code: orderCode }),
-          });
+          await apiClient.post('/supplier/subscription/cancel', { order_code: orderCode });
           toast.info('Subscription checkout was cancelled. No plan changes were made.');
         } else if (tracker) {
           setProcessingMessage('Verifying your payment...');
           const backoffMs = [1000, 2000, 3000, 5000, 7000];
           let lastBody = null;
           for (let attempt = 0; attempt <= backoffMs.length; attempt += 1) {
-            const res = await fetch(buildApiUrl('/supplier/subscription/verify'), {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                Authorization: `Bearer ${token}`,
-              },
-              body: JSON.stringify({ tracker_token: tracker }),
-            });
-            lastBody = await res.json();
-            if (!res.ok) {
-              throw new Error(lastBody.error?.message || 'Payment could not be verified. Please contact support.');
-            }
+            const resp = await apiClient.post('/supplier/subscription/verify', { tracker_token: tracker });
+            lastBody = resp.data;
             if (lastBody.data?.verified || lastBody.data?.activated || lastBody.data?.already_verified || lastBody.data?.status !== 'PENDING') {
               break;
             }
@@ -222,22 +196,14 @@ export const SupplierSubscriptionPage = () => {
     if (targetPlanCode === 'STARTER') {
       try {
         setSubmittingPlan('STARTER');
-        const res = await fetch(buildApiUrl('/supplier/subscription/upgrade'), {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({ targetPlan: 'STARTER', billing_cycle: 'MONTHLY' }),
+        await apiClient.post('/supplier/subscription/upgrade', {
+          targetPlan: 'STARTER',
+          billing_cycle: 'MONTHLY',
         });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error?.message || 'Downgrade failed.');
-        }
         toast.success('Switched to Starter plan. Existing products remain preserved.');
         await loadSubscriptionData();
       } catch (err) {
-        toast.error(err.message);
+        toast.error(err.response?.data?.error?.message || err.message || 'Downgrade failed.');
       } finally {
         setSubmittingPlan(null);
       }
@@ -248,23 +214,16 @@ export const SupplierSubscriptionPage = () => {
     try {
       setSubmittingPlan(targetPlanCode);
       const idempotencyKey = `sub-${targetPlanCode}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      const res = await fetch(buildApiUrl('/supplier/subscription/checkout'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Idempotency-Key': idempotencyKey,
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      const resp = await apiClient.post(
+        '/supplier/subscription/checkout',
+        {
           plan_code: targetPlanCode,
           billing_cycle: 'MONTHLY',
           frontend_origin: window.location.origin,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error?.message || 'Could not initiate Safepay subscription checkout.');
-      }
+        },
+        { headers: { 'X-Idempotency-Key': idempotencyKey } }
+      );
+      const data = resp.data;
       setPendingCheckout(data.data);
       if (data.data?.already_paid) {
         setPendingCheckout(null);
@@ -279,7 +238,7 @@ export const SupplierSubscriptionPage = () => {
       }
       await loadSubscriptionData();
     } catch (err) {
-      toast.error(err.message);
+      toast.error(err.response?.data?.error?.message || err.message || 'Could not initiate Safepay subscription checkout.');
     } finally {
       setSubmittingPlan(null);
     }
@@ -288,18 +247,8 @@ export const SupplierSubscriptionPage = () => {
   const handleVerifyPending = async (payment) => {
     try {
       setVerifyingTracker(true);
-      const res = await fetch(buildApiUrl('/supplier/subscription/verify'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({ payment_id: payment.id }),
-      });
-      const body = await res.json();
-      if (!res.ok) {
-        throw new Error(body.error?.message || 'Verification failed.');
-      }
+      const resp = await apiClient.post('/supplier/subscription/verify', { payment_id: payment.id });
+      const body = resp.data;
       if (body.data?.pending_admin_approval) {
         toast.success('Payment received. Awaiting Admin approval.');
         setPendingCheckout(null);
@@ -317,7 +266,7 @@ export const SupplierSubscriptionPage = () => {
       }
       await loadSubscriptionData();
     } catch (err) {
-      toast.error(err.message);
+      toast.error(err.response?.data?.error?.message || err.message || 'Verification failed.');
     } finally {
       setVerifyingTracker(false);
     }
@@ -328,23 +277,16 @@ export const SupplierSubscriptionPage = () => {
     try {
       setResumingCheckout(true);
       const idempotencyKey = `sub-resume-${payment.plan_code}-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-      const res = await fetch(buildApiUrl('/supplier/subscription/checkout/resume'), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Idempotency-Key': idempotencyKey,
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify({
+      const resp = await apiClient.post(
+        '/supplier/subscription/checkout/resume',
+        {
           payment_id: payment.id,
           plan_code: payment.plan_code,
           frontend_origin: window.location.origin,
-        }),
-      });
-      const body = await res.json();
-      if (!res.ok) {
-        throw new Error(body.error?.message || 'Unable to resume Safepay checkout.');
-      }
+        },
+        { headers: { 'X-Idempotency-Key': idempotencyKey } }
+      );
+      const body = resp.data;
       const result = body.data || {};
       if (result.action === 'ALREADY_PAID') {
         setPendingCheckout(null);
@@ -377,7 +319,7 @@ export const SupplierSubscriptionPage = () => {
 
   return (
     <AppShell title="Supplier Subscription">
-      <div className="miljor-fade-up max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full min-w-0 overflow-x-hidden space-y-6">
+      <div className="miljor-fade-up w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 w-full min-w-0 overflow-x-hidden space-y-6">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div>
@@ -504,7 +446,7 @@ export const SupplierSubscriptionPage = () => {
                 <div className="flex flex-wrap items-center gap-2.5">
                   <span className="text-[var(--text-muted)]">Current plan</span>
                   <span className="font-semibold text-[var(--text-primary)]">
-                    {subscription.plan_name}
+                    {getCanonicalPlanName(subscription.plan_code, subscription.plan_name)}
                   </span>
                   <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
                     {Number(subscription.transaction_fee_pct)}% fee
@@ -559,7 +501,7 @@ export const SupplierSubscriptionPage = () => {
                           </div>
                           <div className="min-w-0">
                             <h3 className="text-base font-semibold text-[var(--text-primary)] leading-snug">
-                              {p.name}
+                              {getCanonicalPlanName(p.plan_code, p.name)}
                             </h3>
                             <span className="text-[11px] text-[var(--text-muted)] block mt-0.5">
                               {feePct}% transaction fee
@@ -583,7 +525,7 @@ export const SupplierSubscriptionPage = () => {
 
                       <div className="flex items-baseline gap-1.5 mb-5">
                         <span className="text-2xl sm:text-3xl font-semibold tabular-nums text-[var(--text-primary)]">
-                          {monthlyPrice === 0 ? 'PKR 0' : `PKR ${monthlyPrice.toLocaleString()}`}
+                          {formatPlanMonthlyPrice(monthlyPrice)}
                         </span>
                         <span className="text-xs text-[var(--text-muted)]">
                           {monthlyPrice === 0 ? '/ Free' : '/ month'}

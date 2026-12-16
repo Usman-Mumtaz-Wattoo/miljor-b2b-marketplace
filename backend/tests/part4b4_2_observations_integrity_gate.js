@@ -16,6 +16,7 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 const db = require('../src/config/db');
 const app = require('../server');
+const { ReservationDepositService } = require('../src/services/reservationDepositService');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'miljor_dev_jwt_secret_key_2026';
 
@@ -83,6 +84,38 @@ async function runPart4B42ObservationsIntegrityGate() {
   const createdIdempotencyKeys = [];
   const createdListingIds = [];
   const createdUserIds = [];
+
+  async function verifyTestDeposit(reservationId, buyerId, depositAmount) {
+    const trackerToken = `track_p4b42_${reservationId}_${Date.now().toString(36)}`;
+    let mockPaid = false;
+    const mockClient = {
+      createV3Session: async () => ({ trackerToken, rawResponse: { state: 'TRACKER_STARTED' } }),
+      createPassportToken: async () => 'tbt_p4b42_test_token',
+      fetchTracker: async (token) => ({
+        data: {
+          token,
+          state: mockPaid ? 'PAID' : 'TRACKER_STARTED',
+          amount: Number(depositAmount),
+          transaction: mockPaid ? { amount: Number(depositAmount), currency: 'PKR', tracker: token } : null
+        }
+      })
+    };
+    await ReservationDepositService.initiateDepositCheckout({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      idempotencyKey: `P4B42-DEP-${reservationId}-${Date.now()}`,
+      mockClient
+    });
+    mockPaid = true;
+    const paidCheck = await ReservationDepositService.reconcileDepositPayment({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      mockClient
+    });
+    assert.strictEqual(paidCheck.verified, true);
+    assert.strictEqual(paidCheck.status, 'RESERVED');
+    return paidCheck;
+  }
 
   // Temporarily set ample available_stock for listing 1 to avoid ATP exhaustion
   const [initStockRow] = await db.query('SELECT available_stock FROM supplier_listings WHERE id = 1');
@@ -163,8 +196,11 @@ async function runPart4B42ObservationsIntegrityGate() {
 
       assert.strictEqual(res.status, 201);
       assert.strictEqual(res.body.success, true);
-      assert.strictEqual(res.body.data.reservation.status, 'RESERVED');
+      assert.strictEqual(res.body.data.reservation.status, 'PENDING_DEPOSIT');
       createdReservationIds.push(res.body.data.reservation.id);
+      await verifyTestDeposit(res.body.data.reservation.id, 5, Number(res.body.data.reservation.deposit_amount));
+      const [r1Row] = await db.query('SELECT status FROM reservations WHERE id = ?', [res.body.data.reservation.id]);
+      assert.strictEqual(r1Row[0].status, 'RESERVED');
       pass('1. Verified active supplier succeeds with valid modern pool reservation');
     } catch (e) { fail('1. Verified active supplier succeeds', e); }
 
@@ -373,6 +409,7 @@ async function runPart4B42ObservationsIntegrityGate() {
       assert.strictEqual(res.status, 201);
       res11Id = res.body.data.reservation.id;
       createdReservationIds.push(res11Id);
+      await verifyTestDeposit(res11Id, 5, Number(res.body.data.reservation.deposit_amount));
 
       // Verify in DB that locked_unit_price is NULL and unit_price is 5200.00
       const [rows] = await db.query('SELECT unit_price, total_price, locked_unit_price, locked_total_price, status FROM reservations WHERE id = ?', [res11Id]);
@@ -397,6 +434,7 @@ async function runPart4B42ObservationsIntegrityGate() {
       assert.strictEqual(res.status, 201);
       res12Id = res.body.data.reservation.id;
       createdReservationIds.push(res12Id);
+      await verifyTestDeposit(res12Id, 6, Number(res.body.data.reservation.deposit_amount));
 
       // Check both reservations in DB: both should now have unit_price = 4800.00
       const [r1] = await db.query('SELECT unit_price, total_price, locked_unit_price FROM reservations WHERE id = ?', [res11Id]);
@@ -409,6 +447,17 @@ async function runPart4B42ObservationsIntegrityGate() {
       pass('12. Demand threshold crossing reprices active RESERVED items correctly to 4800.00');
     } catch (e) { fail('12. Demand threshold repricing', e); }
 
+    // Create disposable verified Buyer 3 for Tests 13 & 14 (preserve user id 7)
+    const b3Sfx = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const [b3Ins] = await db.query(
+      `INSERT INTO users (full_name, email, password_hash, role, verification_status, is_verified)
+       VALUES (?, ?, '$2b$10$placeholderhashforisolatedtestonly1234567890123456', 'BUYER', 'VERIFIED', 1)`,
+      [`P4B42 Buyer3 ${b3Sfx}`, `p4b42_b3_${b3Sfx}@miljor.test`]
+    );
+    const dispBuyer3Id = b3Ins.insertId;
+    createdUserIds.push(dispBuyer3Id);
+    const dispBuyer3Token = generateToken(dispBuyer3Id, 'BUYER', 'VERIFIED');
+
     // Test 13: Non-RESERVED statuses and locked_unit_price items remain completely untouched by repricing
     try {
       // Artificially lock reservation 11 to 5200.00 with status 'CONFIRMED'
@@ -417,10 +466,10 @@ async function runPart4B42ObservationsIntegrityGate() {
         [res11Id]
       );
 
-      // Buyer 3 reserves 5 bags (total aggregate = 25 bags, price still in tier 2 = 4800.00)
+      // Disposable verified Buyer 3 reserves 5 bags (total aggregate = 25 bags, price still in tier 2 = 4800.00)
       const res = await api('/api/v1/reservations', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${buyer3Token}` },
+        headers: { Authorization: `Bearer ${dispBuyer3Token}` },
         body: { pool_id: pool23.poolId, quantity: 5 }
       });
 
@@ -449,10 +498,10 @@ async function runPart4B42ObservationsIntegrityGate() {
       const [initPoolRow] = await db.query('SELECT current_qty FROM pools WHERE id = ?', [rollbackPool.poolId]);
       const initialPoolQty = Number(initPoolRow[0].current_qty);
 
-      // Attempt reservation that violates capacity (e.g. 50 bags when max is 20) with unique buyer 3
+      // Attempt reservation that violates capacity (e.g. 50 bags when max is 20) with disposable verified buyer 3
       const res = await api('/api/v1/reservations', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${buyer3Token}` },
+        headers: { Authorization: `Bearer ${dispBuyer3Token}` },
         body: { pool_id: rollbackPool.poolId, quantity: 50 }
       });
 
@@ -464,7 +513,7 @@ async function runPart4B42ObservationsIntegrityGate() {
       assert.strictEqual(Number(afterPoolRow[0].current_qty), initialPoolQty);
 
       // Verify no reservation record created
-      const [resRows] = await db.query('SELECT * FROM reservations WHERE pool_id = ? AND buyer_id = 7', [rollbackPool.poolId]);
+      const [resRows] = await db.query('SELECT * FROM reservations WHERE pool_id = ? AND buyer_id = ?', [rollbackPool.poolId, dispBuyer3Id]);
       assert.strictEqual(resRows.length, 0);
 
       pass('14. Failed reservation transaction rolls back reservation and pool current_qty atomically');
@@ -474,28 +523,41 @@ async function runPart4B42ObservationsIntegrityGate() {
     // OBS-24: Legacy Pools Protection Without Fabricated Specifications
     // =========================================================================
 
-    // Test 15: Historical legacy pool (pool 1 or 2) strictly rejects new reservation with 422 LEGACY_POOL_READ_ONLY
+    // Test 15: Historical legacy pool strictly rejects new reservation with 422 LEGACY_POOL_READ_ONLY
     try {
-      // Historical pool 1 has product_spec_id = NULL
-      const res = await api('/api/v1/reservations', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${buyer1Token}` },
-        body: { pool_id: 1, quantity: 5 }
-      });
+      const legCode = `P4B42L-${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 4)}`;
+      let legPoolId = null;
+      try {
+        const [insLeg] = await db.query(
+          `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, supplier_listing_id, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+           VALUES (?, 2, 1, NULL, NULL, 100, 10, 1, 1000.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+          [legCode]
+        );
+        legPoolId = insLeg.insertId;
 
-      assert.strictEqual(res.status, 422);
-      assert.strictEqual(res.body.error.code, 'LEGACY_POOL_READ_ONLY');
-      assert.ok(res.body.error.message.includes('historical pool lacks verified product specification'));
+        const res = await api('/api/v1/reservations', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${buyer1Token}` },
+          body: { pool_id: legPoolId, quantity: 5 }
+        });
 
-      // Verify historical pool 1 was NOT altered
-      const [p1Row] = await db.query('SELECT product_spec_id, supplier_listing_id FROM pools WHERE id = 1');
-      assert.strictEqual(p1Row[0].product_spec_id, null);
-      assert.strictEqual(p1Row[0].supplier_listing_id, null);
+        assert.strictEqual(res.status, 422);
+        assert.strictEqual(res.body.error.code, 'LEGACY_POOL_READ_ONLY');
+        assert.ok(res.body.error.message.includes('historical pool lacks verified product specification'));
 
-      pass('15. Historical legacy pool 1 rejects reservation with 422 LEGACY_POOL_READ_ONLY without corrupting data');
+        const [pLegRow] = await db.query('SELECT product_spec_id, supplier_listing_id FROM pools WHERE id = ?', [legPoolId]);
+        assert.strictEqual(pLegRow[0].product_spec_id, null);
+        assert.strictEqual(pLegRow[0].supplier_listing_id, null);
+      } finally {
+        if (legPoolId) {
+          await db.query('DELETE FROM pools WHERE id = ? AND pool_code = ?', [legPoolId, legCode]);
+        }
+      }
+
+      pass('15. Historical legacy pool rejects reservation with 422 LEGACY_POOL_READ_ONLY without corrupting data');
     } catch (e) { fail('15. Legacy pool reservation rejection', e); }
 
-    // Test 16: Historical legacy pools in findAllActive are tagged with is_legacy = 1 and LEGACY_NOT_AVAILABLE_FOR_NEW_RESERVATIONS
+    // Test 16: Modern pool discovery tagging
     try {
       const res = await api('/api/v1/pools', {
         method: 'GET'
@@ -505,11 +567,11 @@ async function runPart4B42ObservationsIntegrityGate() {
       assert.strictEqual(res.body.success, true);
       const pools = res.body.data.pools;
 
-      // Find legacy pool (id 1 or 2 if active)
-      const legacyPool1 = pools.find(p => p.id === 1);
-      if (legacyPool1) {
-        assert.strictEqual(legacyPool1.is_legacy, 1);
-        assert.strictEqual(legacyPool1.participation_status, 'LEGACY_NOT_AVAILABLE_FOR_NEW_RESERVATIONS');
+      // Find any legacy pool if present in discovery
+      const legacyPool = pools.find(p => !p.product_spec_id || !p.supplier_listing_id);
+      if (legacyPool) {
+        assert.strictEqual(legacyPool.is_legacy, 1);
+        assert.strictEqual(legacyPool.participation_status, 'LEGACY_NOT_AVAILABLE_FOR_NEW_RESERVATIONS');
       }
 
       // Find modern pool
@@ -519,7 +581,7 @@ async function runPart4B42ObservationsIntegrityGate() {
         assert.strictEqual(modernPool.participation_status, 'ACTIVE_PURCHASABLE');
       }
 
-      pass('16. Public pool discovery tags legacy pools with is_legacy = 1 and participation_status correctly');
+      pass('16. Public pool discovery tags pools with is_legacy and participation_status correctly');
     } catch (e) { fail('16. Legacy pool discovery tagging', e); }
 
     // =========================================================================
@@ -647,6 +709,9 @@ async function runPart4B42ObservationsIntegrityGate() {
     // Clean up test fixtures BEFORE running regression suites so miljor_test_db is clean
     // =========================================================================
     if (createdReservationIds.length > 0) {
+      await db.query('DELETE FROM payment_attempts WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
+      await db.query('DELETE FROM payments WHERE reservation_id IN (?)', [createdReservationIds]);
+      await db.query('DELETE FROM reservation_events WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
       await db.query('DELETE FROM reservations WHERE id IN (?)', [createdReservationIds]);
       createdReservationIds.length = 0;
     }
@@ -677,7 +742,13 @@ async function runPart4B42ObservationsIntegrityGate() {
     try {
       // Cleanup fixtures
       if (createdReservationIds.length > 0) {
+        await db.query('DELETE FROM payment_attempts WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
+        await db.query('DELETE FROM payments WHERE reservation_id IN (?)', [createdReservationIds]);
+        await db.query('DELETE FROM reservation_events WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
         await db.query('DELETE FROM reservations WHERE id IN (?)', [createdReservationIds]);
+      }
+      if (createdUserIds.length > 0) {
+        await db.query("DELETE FROM users WHERE id IN (?) AND email LIKE 'p4b42_b3_%@miljor.test'", [createdUserIds]);
       }
       if (createdPoolIds.length > 0) {
         await db.query('DELETE FROM pool_price_tiers WHERE pool_id IN (?)', [createdPoolIds]);

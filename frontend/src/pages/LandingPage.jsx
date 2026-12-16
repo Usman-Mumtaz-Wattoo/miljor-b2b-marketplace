@@ -7,12 +7,13 @@ import { ThemeSelector } from '../components/ui/ThemeSelector';
 import { Logo } from '../components/ui/Logo';
 import { PoolCard as LandingPoolCard } from '../components/LandingPoolCard';
 import { poolsApi } from '../api/pools';
-import riceImage from '../assets/premium_rice_sack.jpg';
-import riceHero from '../assets/hero/miljor-rice-hero-light.png';
+import { useLoadAwareCarousel } from '../utils/useLoadAwareCarousel';
+import riceImage from '../assets/premium_rice_sack.webp';
+import riceHero from '../assets/hero/miljor-rice-hero-light.webp';
 import chanaDalImage from '../assets/landing/miljor-chana-dal-premium.webp';
-import cookingOilHero from '../assets/landing/miljor-cooking-oil-hero.jpg';
-import flourMillingHero from '../assets/landing/miljor-flour-milling-hero.jpg';
-import sugarSweetenersHero from '../assets/landing/miljor-sugar-sweeteners-hero.jpg';
+import cookingOilHero from '../assets/landing/miljor-cooking-oil-hero.webp';
+import flourMillingHero from '../assets/landing/miljor-flour-milling-hero.webp';
+import sugarSweetenersHero from '../assets/landing/miljor-sugar-sweeteners-hero.webp';
 
 /**
  * Public-only landing page. Authenticated procurement pages retain AppShell.
@@ -100,7 +101,7 @@ const DEMO_PREVIEWS = [
     id: 'demo-daal-preview', pool_code: 'DEMO-DAAL', status: 'ACTIVE',
     product_name: 'Premium Daal Chana — Bold Grain', variety: 'Polished Chana Dal · Bold Grain',
     category_name: 'Pulses & Lentils', quality_grade: 'Selected Commercial Quality',
-    pack_size: '25kg Bag', pool_unit: 'bag', supplier_business_name: 'Lahore Pulses Supply',
+    pack_size: '25kg Bag', pool_unit: 'bag', supplier_business_name: 'Premier Pulses Supply',
     estimated_unit_price: 6100, committed_quantity: 45, target_quantity: 150,
     fill_percentage: 30, delivery_type: 'BOTH',
     image_url: chanaDalImage,
@@ -111,21 +112,26 @@ const DEMO_PREVIEWS = [
   },
 ];
 
-function CommoditySlide({ item, active }) {
+function CommoditySlide({ item, active, shouldLoad, onLoaded, onError }) {
   return (
     <div
       className={'absolute inset-0 transition-opacity duration-700 ease-in-out ' + (active ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none')}
       aria-hidden={!active}
     >
-      <img
-        src={item.image}
-        alt={item.alt}
-        className={`absolute inset-0 h-full w-full object-cover object-center ${
-          active ? 'miljor-hero-kenburns' : ''
-        }`}
-        loading={active ? 'eager' : 'lazy'}
-        onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = riceHero; }}
-      />
+      {shouldLoad && (
+        <img
+          src={item.image}
+          alt={item.alt}
+          className={`absolute inset-0 h-full w-full object-cover object-[center_35%] ${
+            active ? 'miljor-hero-kenburns' : ''
+          }`}
+          loading={active ? 'eager' : 'lazy'}
+          decoding="async"
+          fetchPriority={active ? 'high' : 'low'}
+          onLoad={onLoaded}
+          onError={onError}
+        />
+      )}
       <div className="miljor-full-hero-scrim absolute inset-0" />
     </div>
   );
@@ -144,8 +150,14 @@ export const LandingPage = () => {
         block: 'start'
       });
   };
-  const [slide, setSlide] = useState(0);
-  const [paused, setPaused] = useState(false);
+  const {
+    slide,
+    setPaused,
+    shouldLoadSlide,
+    markSlideLoaded,
+    markSlideError,
+    changeSlide,
+  } = useLoadAwareCarousel(COMMODITIES.length, 3000);
   const [mobileMenu, setMobileMenu] = useState(false);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
   const accountMenuRef = useRef(null);
@@ -183,12 +195,6 @@ export const LandingPage = () => {
   }, [showIntroPools]);
 
   useEffect(() => {
-    if (paused || (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return undefined;
-    const timer = setInterval(() => setSlide((index) => (index + 1) % COMMODITIES.length), 3000);
-    return () => clearInterval(timer);
-  }, [paused]);
-
-  useEffect(() => {
     if (!accountMenuOpen) return undefined;
     const onOutside = (event) => {
       if (!accountMenuRef.current?.contains(event.target)) setAccountMenuOpen(false);
@@ -215,7 +221,6 @@ export const LandingPage = () => {
     return () => { mounted = false; };
   }, []);
 
-  const changeSlide = (direction) => setSlide((index) => (index + direction + COMMODITIES.length) % COMMODITIES.length);
   const dashboardPath = user?.role === 'SUPPLIER' ? '/supplier/dashboard' : ['ADMIN', 'SUPER_ADMIN'].includes(user?.role) ? '/admin/dashboard' : '/pools';
   const requestQuoteDestination = isAuthenticated ? '/procurement' : '/login';
   const quoteState = isAuthenticated ? undefined : { from: { pathname: '/procurement' } };
@@ -322,8 +327,22 @@ export const LandingPage = () => {
         }
       `}</style>
       <header className="landing-topbar landing-premium-topbar sticky top-0 z-50 backdrop-blur-xl" style={{ backgroundColor: 'var(--landing-header-bg)', color: 'var(--text-primary)' }}>
-        <div className="mx-auto flex max-w-7xl items-center justify-between gap-5 px-5 py-4 sm:px-8 lg:px-10">
-          <Link to="/" aria-label="MilJor home" className="flex shrink-0 items-center"><Logo variant="monogram" size="md" /></Link>
+        <div className="mx-auto flex max-w-[min(94vw,160rem)] items-center justify-between gap-5 px-5 py-4 sm:px-8 lg:px-10">
+          {/* Desktop: MilJor Logo links to Home */}
+          <Link to="/" aria-label="MilJor home" className="hidden sm:flex shrink-0 items-center"><Logo variant="monogram" size="md" /></Link>
+
+          {/* Mobile: MilJor Logo acts as the accessible navigation menu trigger (replaces 3-line hamburger) */}
+          <button
+            type="button"
+            onClick={() => setMobileMenu((open) => !open)}
+            onKeyDown={(e) => { if (e.key === 'Escape') setMobileMenu(false); }}
+            aria-expanded={mobileMenu}
+            aria-controls="landing-mobile-nav"
+            aria-label={mobileMenu ? 'Close navigation menu' : 'Open navigation menu'}
+            className="flex sm:hidden shrink-0 items-center rounded-xl focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--brand-accent)] cursor-pointer"
+          >
+            <Logo variant="monogram" size="md" />
+          </button>
           
           <div className="hidden sm:flex items-center gap-3">
             <ThemeSelector minimal />
@@ -408,17 +427,50 @@ export const LandingPage = () => {
               </div>
             )}
           </div>
-          <div className="flex items-center gap-2 sm:hidden"><ThemeSelector minimal /><button type="button" onClick={() => setMobileMenu((open) => !open)} aria-expanded={mobileMenu} aria-label="Toggle navigation" className="rounded-lg border p-2" style={{ borderColor: 'var(--border-subtle)' }}>{mobileMenu ? <X size={19} /> : <Menu size={19} />}</button></div>
+          <div className="flex items-center gap-2 sm:hidden">
+            <ThemeSelector minimal />
+          </div>
         </div>
         {mobileMenu && (
-          <nav className="flex flex-col gap-1 border-t px-5 py-3 sm:hidden" style={panel} aria-label="Mobile public navigation">
+          <nav
+            id="landing-mobile-nav"
+            className="flex flex-col border-t px-4 py-3.5 sm:hidden shadow-lg"
+            style={panel}
+            aria-label="Mobile public navigation"
+          >
             {isAuthenticated ? (
-              <Link to={dashboardPath} className="rounded-lg px-3 py-2 text-sm font-semibold" onClick={() => setMobileMenu(false)}>Open Marketplace</Link>
+              <Link
+                to={dashboardPath}
+                onClick={() => setMobileMenu(false)}
+                className="landing-gradient-cta flex items-center justify-center rounded-xl px-3 py-2.5 text-sm font-semibold"
+                style={buttonGold}
+              >
+                Open Marketplace
+              </Link>
             ) : (
-              <div className="mt-2 border-t pt-2" style={{ borderColor: 'var(--border-subtle)' }}>
-                <div className="flex items-center gap-2 px-3 py-2 text-sm font-semibold"><UserRound size={16} style={{ color: 'var(--text-secondary)' }} />Account</div>
-                <Link to="/login" onClick={() => setMobileMenu(false)} className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm"><LogIn size={15} />Sign In</Link>
-                <Link to="/register" onClick={() => setMobileMenu(false)} className="flex items-center gap-2 rounded-lg px-3 py-2.5 text-sm"><UserPlus size={15} />Register</Link>
+              <div className="space-y-2.5">
+                <Link
+                  to="/login"
+                  onClick={() => setMobileMenu(false)}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-sm font-semibold border transition cursor-pointer hover:bg-black/5 dark:hover:bg-white/5"
+                  style={{
+                    backgroundColor: 'var(--bg-card)',
+                    borderColor: 'var(--border-default)',
+                    color: 'var(--text-primary)',
+                  }}
+                >
+                  <User className="w-4 h-4 text-emerald-900 dark:text-champagne shrink-0" />
+                  <span>Sign In</span>
+                </Link>
+                <Link
+                  to="/register"
+                  onClick={() => setMobileMenu(false)}
+                  className="landing-gradient-cta flex items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold shadow-xs"
+                  style={buttonGold}
+                >
+                  <UserPlus size={15} className="shrink-0" />
+                  <span>Register</span>
+                </Link>
               </div>
             )}
           </nav>
@@ -428,7 +480,7 @@ export const LandingPage = () => {
       <main>
         {/* Full-Width, Above-the-Fold Hero Image Slider (Landing Page Only) */}
         <section
-          className="miljor-full-hero relative w-full overflow-hidden h-[calc(100dvh-4.25rem)] min-h-[520px] flex items-center border-b"
+          className="miljor-full-hero relative w-full overflow-hidden min-h-[clamp(380px,calc(100dvh-4.25rem),920px)] flex items-center border-b"
           style={{
             borderColor: 'var(--border-subtle)',
             backgroundColor: isDark ? '#061d17' : '#F4EFE4',
@@ -443,12 +495,19 @@ export const LandingPage = () => {
           {/* Background Commodity Slides */}
           <div className="absolute inset-0">
             {COMMODITIES.map((item, index) => (
-              <CommoditySlide key={item.title} item={item} active={index === slide} />
+              <CommoditySlide
+                key={item.title}
+                item={item}
+                active={index === slide}
+                shouldLoad={shouldLoadSlide(index)}
+                onLoaded={() => markSlideLoaded(index)}
+                onError={(event) => markSlideError(index, event, riceHero)}
+              />
             ))}
           </div>
 
           {/* Foreground Copy & CTAs */}
-          <div className="relative z-20 mx-auto w-full max-w-7xl px-5 py-10 sm:px-8 lg:px-10">
+          <div className="relative z-20 mx-auto w-full max-w-[min(94vw,160rem)] px-5 py-10 sm:px-8 lg:px-10">
             <div className="max-w-xl miljor-fade-up">
               <span className="landing-tagline inline-flex items-center rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.17em]" style={{ borderColor: 'var(--border-default)', color: 'var(--brand-accent)' }}>
                 Mil Kar Khareedo, Behtar Pao
@@ -491,7 +550,7 @@ export const LandingPage = () => {
           </div>
         </section>
 
-        <section id="live-pools" className="landing-premium-pools mx-auto max-w-7xl scroll-mt-24 px-5 pb-12 sm:px-8 sm:pb-14 lg:px-10" style={{ marginTop: 'clamp(2rem, 4vw, 3.5rem)', paddingTop: 'clamp(3.5rem, 6vw, 5rem)' }}>
+        <section id="live-pools" className="landing-premium-pools mx-auto max-w-[min(94vw,160rem)] scroll-mt-24 px-5 pb-12 sm:px-8 sm:pb-14 lg:px-10" style={{ marginTop: 'clamp(2rem, 4vw, 3.5rem)', paddingTop: 'clamp(3.5rem, 6vw, 5rem)' }}>
           <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
             <div>
               <p className="landing-eyebrow text-[11px] font-semibold uppercase tracking-[0.19em]">Supplier-led procurement</p>
@@ -539,19 +598,19 @@ export const LandingPage = () => {
             className="miljor-pool-rail flex items-stretch gap-5 overflow-x-auto overscroll-x-contain scroll-smooth snap-x snap-mandatory pb-4"
           >
             {!loadingPools && featuredPools.map((pool) => (
-              <div key={pool.id} className="landing-pool-shell flex w-[84vw] sm:w-[calc((100%-1.25rem)/2)] lg:w-[calc((100%-2.5rem)/3)] shrink-0 snap-start flex-col">
+              <div key={pool.id} className="landing-pool-shell flex w-[84vw] sm:w-[calc((100%-1.25rem)/2)] lg:w-[calc((100%-2.5rem)/3)] min-[1680px]:w-[calc((100%-3.75rem)/4)] shrink-0 snap-start flex-col">
                 <LandingPoolCard
                   pool={pool}
-                  onSelect={() => navigate(isAuthenticated ? '/pools' : '/login', isAuthenticated ? undefined : { state: { from: { pathname: '/pools' } } })}
+                  onSelect={() => navigate('/pools')}
                 />
               </div>
             ))}
             {showIntroPools && DEMO_PREVIEWS.map((pool) => (
-              <div key={pool.id} className="landing-pool-shell landing-showcase-shell flex w-[84vw] sm:w-[calc((100%-1.25rem)/2)] lg:w-[calc((100%-2.5rem)/3)] shrink-0 snap-start flex-col" aria-label="Introductory display: sign in for actual supplier availability">
+              <div key={pool.id} className="landing-pool-shell landing-showcase-shell flex w-[84vw] sm:w-[calc((100%-1.25rem)/2)] lg:w-[calc((100%-2.5rem)/3)] min-[1680px]:w-[calc((100%-3.75rem)/4)] shrink-0 snap-start flex-col" aria-label="Introductory display: browse public wholesale pools">
                 <LandingPoolCard
                   pool={pool}
                   isExample
-                  onSelect={() => navigate('/login', { state: { from: { pathname: '/pools' } } })}
+                  onSelect={() => navigate('/pools')}
                 />
               </div>
             ))}
@@ -570,7 +629,7 @@ export const LandingPage = () => {
         </section>
 
         <section id="suppliers" className="border-t py-16 sm:py-20" style={{ borderColor: 'var(--border-subtle)' }}>
-          <div className="mx-auto max-w-7xl px-5 sm:px-8 lg:px-10">
+          <div className="mx-auto max-w-[min(94vw,160rem)] px-5 sm:px-8 lg:px-10">
             <div className="landing-premium-benefits landing-integrated-benefits rounded-[1.75rem] border p-7 sm:p-10 lg:p-12" style={{ borderColor: 'var(--border-default)', backgroundColor: 'var(--card-glass)', boxShadow: 'var(--shadow-card)' }}>
               <div className="landing-benefits-grid grid items-center gap-10 lg:grid-cols-[1fr_0.85fr] lg:gap-16">
                 <div className="landing-benefit-copy">
@@ -598,13 +657,13 @@ export const LandingPage = () => {
       </main>
 
       <footer
-        className="border-t backdrop-blur-md transition-colors duration-200"
+        className="hidden md:block border-t backdrop-blur-md transition-colors duration-200"
         style={{
           borderColor: isDark ? 'rgba(180, 212, 195, 0.12)' : 'rgba(139, 102, 34, 0.14)',
           backgroundColor: isDark ? 'rgba(7, 42, 33, 0.88)' : 'rgba(255, 251, 244, 0.88)',
         }}
       >
-        <div className="mx-auto max-w-7xl px-5 py-6 sm:px-8 lg:px-10">
+        <div className="mx-auto max-w-[min(94vw,160rem)] px-5 py-6 sm:px-8 lg:px-10">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5">
             {/* Editorial Brand & About Us */}
             <div className="flex items-start sm:items-center gap-4 min-w-0">
@@ -626,13 +685,13 @@ export const LandingPage = () => {
                   className="text-xs leading-5 max-w-lg"
                   style={{ color: 'var(--text-secondary)' }}
                 >
-                  Lahore&apos;s B2B collective food procurement marketplace connecting kitchens, caterers, and retailers directly with verified wholesale mills.
+                  Pakistan&apos;s B2B collective food procurement marketplace connecting kitchens, caterers, and retailers directly with verified wholesale mills.
                 </p>
               </div>
             </div>
 
-            {/* Minimal Contact Strip (matching previous clean inline layout) */}
-            <div className="flex flex-wrap items-center gap-4 text-[11px] font-medium shrink-0">
+            {/* Minimal Contact Strip (mobile: aligned directly beneath About Us text column without visible separator line while preserving vertical spacing; desktop: exact inline strip) */}
+            <div className="ml-16 lg:ml-0 pt-3.5 lg:pt-0 flex flex-col sm:flex-row sm:flex-wrap lg:flex-row lg:flex-wrap items-start sm:items-center lg:items-center gap-y-2.5 gap-x-4 lg:gap-4 text-[11px] font-medium shrink-0">
               <a
                 href="tel:+923164100538"
                 className="inline-flex items-center gap-1.5 tabular-nums transition-colors hover:text-[var(--brand-accent)]"

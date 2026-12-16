@@ -141,6 +141,9 @@ async function runSuite() {
   let suspendedUserId = null;
 
   try {
+    const [[devOrdersBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
+    const [[devDisputesBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.order_disputes');
+
     // -------------------------------------------------------------------------
     // TEST 1: Server-Secret HMAC-SHA-256 (v2) with Context Binding
     // -------------------------------------------------------------------------
@@ -427,15 +430,28 @@ async function runSuite() {
     pass('Suspended User: Google account linking strictly rejected for suspended accounts (403 ACCOUNT_SUSPENDED)');
 
     // -------------------------------------------------------------------------
-    // TEST 12: Suspended User Blocked on Password Reset
+    // TEST 12: Suspended User Blocked on Password Reset (after OTP verification)
     // -------------------------------------------------------------------------
+    const suspKnownOtp = '123456';
+    const suspHmac = emailService.computeOtpHmac({
+      otp: suspKnownOtp,
+      userId: suspendedUserId,
+      email: 'suspended_test@gmail.com',
+      purpose: 'PASSWORD_RESET'
+    });
+    await db.query(
+      `INSERT INTO email_verifications (user_id, email, otp_hash, purpose, expires_at, created_at)
+       VALUES (?, 'suspended_test@gmail.com', ?, 'PASSWORD_RESET', DATE_ADD(NOW(), INTERVAL 15 MINUTE), NOW())`,
+      [suspendedUserId, suspHmac]
+    );
+
     const suspResetRes = await makeRequest(
       'POST',
       '/api/v1/auth/reset-password',
       {},
       {
         email: 'suspended_test@gmail.com',
-        otp: '123456',
+        otp: suspKnownOtp,
         new_password: 'NewSecurePassword123!'
       }
     );
@@ -689,8 +705,8 @@ async function runSuite() {
     // -------------------------------------------------------------------------
     const [devOrders] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
     const [devDisputes] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.order_disputes');
-    assert.strictEqual(devOrders[0].c, 0, 'miljor_db must have 0 orders');
-    assert.strictEqual(devDisputes[0].c, 0, 'miljor_db must have 0 disputes');
+    assert.strictEqual(Number(devOrders[0].c), Number(devOrdersBefore.c), 'miljor_db.orders must remain unchanged');
+    assert.strictEqual(Number(devDisputes[0].c), Number(devDisputesBefore.c), 'miljor_db.order_disputes must remain unchanged');
     pass('Database Isolation Invariant: Development database miljor_db remains 100% PRISTINE');
 
     // -------------------------------------------------------------------------

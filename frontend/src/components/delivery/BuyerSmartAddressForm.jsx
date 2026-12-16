@@ -291,7 +291,7 @@ export default function BuyerSmartAddressForm({ onAddressSaved, onCancel, initia
         {/* 3. Society / Area */}
         <div>
           <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-            Society / Area <span style={{ color: 'var(--brand-accent)' }}>*</span>
+            Area <span style={{ color: 'var(--brand-accent)' }}>*</span>
           </label>
           <input
             type="text"
@@ -310,7 +310,7 @@ export default function BuyerSmartAddressForm({ onAddressSaved, onCancel, initia
         {/* 4. Complete Delivery Address */}
         <div>
           <label className="block text-xs font-semibold mb-1.5" style={{ color: 'var(--text-secondary)' }}>
-            Street / Building Address <span style={{ color: 'var(--brand-accent)' }}>*</span>
+            Address <span style={{ color: 'var(--brand-accent)' }}>*</span>
           </label>
           <textarea
             rows={2}

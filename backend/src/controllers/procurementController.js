@@ -115,11 +115,21 @@ class ProcurementController {
   }
 
   _smartError(res, err) {
-    res.status(err.statusCode || 500).json({
+    const status = err.statusCode || err.status || 500;
+    const isServerError = status >= 500;
+    if (isServerError) {
+      console.error('[ProcurementController]', {
+        code: err.code || 'SERVER_ERROR',
+        errno: err.errno || null,
+        sqlState: err.sqlState || null,
+        message: err.message
+      });
+    }
+    res.status(status).json({
       success: false,
       error: {
-        code: err.statusCode ? err.code : 'SERVER_ERROR',
-        message: err.statusCode ? err.message : 'Procurement request could not be processed.'
+        code: isServerError ? 'SERVER_ERROR' : (err.code || 'PROCUREMENT_ERROR'),
+        message: isServerError ? 'Procurement request could not be processed.' : err.message
       }
     });
   }
@@ -591,7 +601,7 @@ class ProcurementController {
   }
   async cancelFlashPool(req,res) {
     try {
-      const flash=await require('../services/flashPoolService').cancelOffer(req.user.id,Number(req.params.id));
+      const flash=await require('../services/flashPoolService').cancelOffer(req.user.id,Number(req.params.id),req.body?.reason||null);
       res.status(200).json({success:true,data:{flash_pool:flash}});
     }catch(e){res.status(e.statusCode||500).json({success:false,error:{code:e.code||'FLASH_CANCEL_FAILED',message:e.statusCode?e.message:'Unable to cancel Flash offer'}});}
   }

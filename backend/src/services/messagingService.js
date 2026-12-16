@@ -43,9 +43,9 @@ class MessagingService {
     if (orderId && poolId) fail('INVALID_CONVERSATION_CONTEXT', 'Choose either order or pool context.', 400);
     if (!orderId && !poolId) fail('CONVERSATION_CONTEXT_REQUIRED', 'An actual order or pool context is required.', 400);
     const [participants] = await db.query(
-      "SELECT id,role,verification_status FROM users WHERE id IN (?,?)", [buyer, supplier]
+      "SELECT id,role,is_verified,verification_status FROM users WHERE id IN (?,?)", [buyer, supplier]
     );
-    if (!participants.some(row => Number(row.id) === buyer && row.role === 'BUYER' && row.verification_status === 'VERIFIED') ||
+    if (!participants.some(row => Number(row.id) === buyer && row.role === 'BUYER' && Number(row.is_verified) === 1 && ['VERIFIED', 'EMAIL_VERIFIED'].includes(row.verification_status)) ||
         !participants.some(row => Number(row.id) === supplier && row.role === 'SUPPLIER' && row.verification_status === 'VERIFIED')) {
       fail('INVALID_CONVERSATION_PARTICIPANTS', 'Verified buyer and supplier are required.');
     }

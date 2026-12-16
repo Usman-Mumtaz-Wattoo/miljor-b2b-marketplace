@@ -16,6 +16,7 @@ const app = require('../server');
 const db = require('../src/config/db');
 const poolProgressService = require('../src/services/poolProgressService');
 const tierPricingService = require('../src/services/tierPricingService');
+const { ReservationDepositService } = require('../src/services/reservationDepositService');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'miljor_dev_jwt_secret_key_2026';
 
@@ -50,12 +51,52 @@ async function runPart4C2AProgressPricingGate() {
   }
   console.log(`🔒 Test Suite Environment Verified: Active Database = '${currentDb}'`);
 
+  const [[ordersBeforeRow]] = await db.query('SELECT COUNT(*) as cnt FROM orders');
+  const [[orderPaymentsBeforeRow]] = await db.query('SELECT COUNT(*) as cnt FROM payments WHERE order_id IS NOT NULL');
+  const [[orderLedgerBeforeRow]] = await db.query('SELECT COUNT(*) as cnt FROM platform_ledger l JOIN payments p ON l.payment_id = p.id WHERE p.order_id IS NOT NULL');
+  const ordersBefore = Number(ordersBeforeRow.cnt);
+  const orderPaymentsBefore = Number(orderPaymentsBeforeRow.cnt);
+  const orderLedgerBefore = Number(orderLedgerBeforeRow.cnt);
+
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, resolve));
   const port = server.address().port;
 
   let reqCounter = 0;
-  async function api(path, options = {}) {
+  async function verifyTestDeposit(reservationId, buyerId) {
+    const [resRows] = await db.query('SELECT deposit_amount FROM reservations WHERE id = ?', [reservationId]);
+    const depositAmount = Number(resRows[0]?.deposit_amount || 0);
+    const trackerToken = `track_p4c2a_${reservationId}_${Date.now().toString(36)}_${++reqCounter}`;
+    let mockPaid = false;
+    const mockClient = {
+      createV3Session: async () => ({ trackerToken, rawResponse: { state: 'TRACKER_STARTED' } }),
+      createPassportToken: async () => `tbt_p4c2a_${reservationId}`,
+      fetchTracker: async (token) => ({
+        data: {
+          token,
+          state: mockPaid ? 'PAID' : 'TRACKER_STARTED',
+          amount: depositAmount,
+          transaction: mockPaid ? { amount: depositAmount, currency: 'PKR', tracker: token } : null
+        }
+      })
+    };
+    await ReservationDepositService.initiateDepositCheckout({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      idempotencyKey: `DEP-INIT-P4C2A-${reservationId}-${Date.now()}-${++reqCounter}`,
+      mockClient
+    });
+    mockPaid = true;
+    const paidCheck = await ReservationDepositService.reconcileDepositPayment({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      mockClient
+    });
+    assert.strictEqual(paidCheck.verified, true);
+    return paidCheck;
+  }
+
+  async function rawApi(path, options = {}) {
     const method = options.method || 'GET';
     const headers = options.headers || {};
     let body = options.body;
@@ -97,6 +138,22 @@ async function runPart4C2AProgressPricingGate() {
     });
   }
 
+  async function api(path, options = {}) {
+    const res = await rawApi(path, options);
+    const method = (options.method || 'GET').toUpperCase();
+    if (
+      !options.skipDepositVerify &&
+      method === 'POST' &&
+      path === '/api/v1/reservations' &&
+      res.status === 201 &&
+      res.body?.data?.reservation?.status === 'PENDING_DEPOSIT'
+    ) {
+      await verifyTestDeposit(res.body.data.reservation.id, res.body.data.reservation.buyer_id);
+      res.body.data.reservation.status = 'RESERVED';
+    }
+    return res;
+  }
+
   let passed = 0;
   let failed = 0;
 
@@ -110,11 +167,20 @@ async function runPart4C2AProgressPricingGate() {
     console.error(`❌ [FAIL] ${msg}:`, err && err.message ? err.message : err);
   }
 
+  const [histPoolsBefore] = await db.query('SELECT * FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+  const b3Sfx = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  const [b3Ins] = await db.query(
+    `INSERT INTO users (full_name, email, password_hash, role, verification_status, is_verified)
+     VALUES (?, ?, '$2b$10$placeholderhashforisolatedtestonly1234567890123456', 'BUYER', 'VERIFIED', 1)`,
+    [`P4C2A Buyer3 ${b3Sfx}`, `p4c2a_b3_${b3Sfx}@miljor.test`]
+  );
+  const dispBuyer3Id = b3Ins.insertId;
+
   // Pre-seed test tokens (User 2 is Tariq Mehmood, verified supplier with listing 1)
   const supplier1Token = generateTestToken({ id: 2, role: 'SUPPLIER', email: 'supplier1@miljor.com', business_name: 'Tariq Mills' });
   const buyer1Token = generateTestToken({ id: 5, role: 'BUYER', email: 'buyer1@miljor.com', business_name: 'Al Madina Kiryana' });
   const buyer2Token = generateTestToken({ id: 6, role: 'BUYER', email: 'buyer2@miljor.com', business_name: 'Lahore Broast' });
-  const buyer3Token = generateTestToken({ id: 7, role: 'BUYER', email: 'buyer3@miljor.com', business_name: 'Sub Buyer' });
+  const buyer3Token = generateTestToken({ id: dispBuyer3Id, role: 'BUYER', email: `p4c2a_b3_${b3Sfx}@miljor.test`, business_name: 'Sub Buyer' });
 
   // Ensure ample stock on listing 1, but remember original for regression restoration
   const [stockRow] = await db.query('SELECT available_stock FROM supplier_listings WHERE id = 1');
@@ -713,15 +779,30 @@ async function runPart4C2AProgressPricingGate() {
 
     // Test 20: Historical legacy pools return can_join: false and LEGACY_NOT_AVAILABLE_FOR_NEW_RESERVATIONS
     try {
-      const res = await api('/api/v1/pools/1');
-      assert.strictEqual(res.status, 200);
-      const pool = res.body.data.pool;
+      const legCode = `P4C2AL-${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 4)}`;
+      let legPoolId = null;
+      try {
+        const [insLeg] = await db.query(
+          `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, supplier_listing_id, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+           VALUES (?, 2, 1, NULL, NULL, 100, 10, 1, 1000.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+          [legCode]
+        );
+        legPoolId = insLeg.insertId;
 
-      assert.strictEqual(pool.is_legacy, 1);
-      assert.strictEqual(pool.can_join, false);
-      assert.strictEqual(pool.participation_status, 'LEGACY_NOT_AVAILABLE_FOR_NEW_RESERVATIONS');
+        const res = await api(`/api/v1/pools/${legPoolId}`);
+        assert.strictEqual(res.status, 200);
+        const pool = res.body.data.pool;
 
-      pass('20. Legacy pool read-only: Historical pool 1 returns is_legacy: 1, can_join: false');
+        assert.strictEqual(pool.is_legacy, 1);
+        assert.strictEqual(pool.can_join, false);
+        assert.strictEqual(pool.participation_status, 'LEGACY_NOT_AVAILABLE_FOR_NEW_RESERVATIONS');
+      } finally {
+        if (legPoolId) {
+          await db.query('DELETE FROM pools WHERE id = ? AND pool_code = ?', [legPoolId, legCode]);
+        }
+      }
+
+      pass('20. Legacy pool read-only: Historical pool returns is_legacy: 1, can_join: false');
     } catch (e) { fail('20. Legacy pool read-only behavior', e); }
 
     // =========================================================================
@@ -845,17 +926,17 @@ async function runPart4C2AProgressPricingGate() {
       pass('24. Inventory boundary: Reading snapshots and calculating progress generates zero duplicate inventory allocations');
     } catch (e) { fail('24. No extra inventory allocations', e); }
 
-    // Test 25: Zero orders, payments, or ledger records generated by read snapshot operations
+    // Test 25: Zero orders, order payments, or order ledger records generated by read snapshot operations
     try {
       const [orders] = await db.query('SELECT COUNT(*) as cnt FROM orders');
-      const [payments] = await db.query('SELECT COUNT(*) as cnt FROM payments');
-      const [ledger] = await db.query('SELECT COUNT(*) as cnt FROM platform_ledger');
+      const [payments] = await db.query('SELECT COUNT(*) as cnt FROM payments WHERE order_id IS NOT NULL');
+      const [ledger] = await db.query('SELECT COUNT(*) as cnt FROM platform_ledger l JOIN payments p ON l.payment_id = p.id WHERE p.order_id IS NOT NULL');
 
-      assert.strictEqual(Number(orders[0].cnt), 0);
-      assert.strictEqual(Number(payments[0].cnt), 0);
-      assert.strictEqual(Number(ledger[0].cnt), 0);
+      assert.strictEqual(Number(orders[0].cnt), ordersBefore);
+      assert.strictEqual(Number(payments[0].cnt), orderPaymentsBefore);
+      assert.strictEqual(Number(ledger[0].cnt), orderLedgerBefore);
 
-      pass('25. Commercial & financial boundary: Zero orders, payments, or ledger records written during progress reads');
+      pass('25. Commercial & financial boundary: Zero orders, order payments, or order ledger records written during progress reads');
     } catch (e) { fail('25. Zero premature orders or payments', e); }
 
     // Test 26: Backward compatibility of GET /api/v1/pools and GET /api/v1/pools/:id
@@ -885,13 +966,10 @@ async function runPart4C2AProgressPricingGate() {
       const [testDbCheck] = await db.query('SELECT DATABASE() as db');
       assert.strictEqual(testDbCheck[0].db, 'miljor_test_db');
 
-      // Verify historical legacy pools 1 & 2 in miljor_test_db are intact
-      const [histPools] = await db.query('SELECT id, product_spec_id, supplier_listing_id FROM pools WHERE id IN (1, 2)');
-      assert.strictEqual(histPools.length, 2);
-      for (const p of histPools) {
-        assert.strictEqual(p.product_spec_id, null);
-        assert.strictEqual(p.supplier_listing_id, null);
-      }
+      // Verify historical legacy pools 1 & 2 in miljor_test_db remain unchanged
+      const [histPools] = await db.query('SELECT * FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+      assert.strictEqual(histPools.length, histPoolsBefore.length);
+      assert.deepStrictEqual(histPools, histPoolsBefore);
 
       pass('27. Database isolation verified: All operations strictly confined to miljor_test_db');
     } catch (e) { fail('27. Database isolation check', e); }
@@ -901,6 +979,9 @@ async function runPart4C2AProgressPricingGate() {
     // =========================================================================
     // Clean up created test entities in miljor_test_db so prior gates see clean DB
     if (createdReservationIds.length > 0) {
+      await db.query('DELETE FROM payment_attempts WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
+      await db.query('DELETE FROM payments WHERE reservation_id IN (?)', [createdReservationIds]);
+      await db.query('DELETE FROM reservation_events WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
       await db.query('DELETE FROM reservation_mutation_history WHERE reservation_id IN (?)', [createdReservationIds]);
       await db.query('DELETE FROM reservations WHERE id IN (?)', [createdReservationIds]);
       createdReservationIds.length = 0;
@@ -928,9 +1009,13 @@ async function runPart4C2AProgressPricingGate() {
     // Clean up created entities in miljor_test_db
     try {
       if (createdReservationIds.length > 0) {
+        await db.query('DELETE FROM payment_attempts WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
+        await db.query('DELETE FROM payments WHERE reservation_id IN (?)', [createdReservationIds]);
+        await db.query('DELETE FROM reservation_events WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
         await db.query('DELETE FROM reservation_mutation_history WHERE reservation_id IN (?)', [createdReservationIds]);
         await db.query('DELETE FROM reservations WHERE id IN (?)', [createdReservationIds]);
       }
+      await db.query("DELETE FROM users WHERE id = ? AND email LIKE 'p4c2a_b3_%@miljor.test'", [dispBuyer3Id]);
       if (createdPoolIds.length > 0) {
         await db.query('DELETE FROM supplier_inventory_allocations WHERE reference_id IN (?) AND allocation_type = "REGULAR_POOL"', [createdPoolIds]);
         await db.query('DELETE FROM pool_price_tiers WHERE pool_id IN (?)', [createdPoolIds]);

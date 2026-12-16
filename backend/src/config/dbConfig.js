@@ -57,9 +57,9 @@ function parseDbSsl(rawSsl, rawCa) {
   throw err;
 }
 
-function parseDbPoolLimit(rawLimit) {
+function parseDbPoolLimit(rawLimit, env = {}) {
   if (rawLimit === undefined || rawLimit === null || String(rawLimit).trim() === '') {
-    return DEFAULT_DB_POOL_LIMIT;
+    return String(env.VERCEL || '').trim() === '1' ? 4 : DEFAULT_DB_POOL_LIMIT;
   }
   const str = String(rawLimit).trim();
   if (!/^\d+$/.test(str)) {
@@ -89,7 +89,7 @@ function resolveDbName(env = process.env) {
 function buildDbPoolConfig(env = process.env) {
   const dbName = resolveDbName(env);
   const port = parseDbPort(env.DB_PORT);
-  const connectionLimit = parseDbPoolLimit(env.DB_POOL_LIMIT);
+  const connectionLimit = parseDbPoolLimit(env.DB_POOL_LIMIT, env);
   const ssl = parseDbSsl(env.DB_SSL, env.DB_SSL_CA);
 
   const config = {

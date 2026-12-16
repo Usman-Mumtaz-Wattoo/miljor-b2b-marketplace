@@ -6,6 +6,8 @@ const db=require('../config/db');
 const collectiveNotify=require('./collectiveNotificationHelper');
 const exact=require('./exactDecimal');
 const feeService=require('./feeService');
+const unitConversionService=require('./unitConversionService');
+const inventoryAllocationService=require('./inventoryAllocationService');
 const fail=(code,message,statusCode=400)=>Object.assign(new Error(message),{code,statusCode});
 const id=v=>{if(v==null||typeof v==='boolean'||!/^[1-9]\d*$/.test(String(v))||
  !Number.isSafeInteger(Number(v)))throw fail('INVALID_ID','Positive numeric ID required.');return Number(v)};
@@ -170,18 +172,49 @@ class ProcurementCollectiveApprovalService {
         throw fail('GROUP_PARTIAL_AWARD_NOT_READY','Full group basket coverage required.',409);
       const byListing=new Map();
       for(const line of terms.lines){
-        const listing=id(line.supplier_listing_id),qty=exact.toCanonical(line.aggregate_quantity,4);
-        byListing.set(listing,exact.exactDecimalSum([byListing.get(listing)||'0.0000',qty],4));
+        const listingId=id(line.supplier_listing_id);
+        const entry={qty:line.aggregate_quantity,unit:line.purchasing_unit||line.unit};
+        const cur=byListing.get(listingId);
+        byListing.set(listingId,cur?cur.concat([entry]):[entry]);
       }
-      for(const [listing,qty] of [...byListing.entries()].sort((a,b)=>a[0]-b[0])){
-        const [stock]=await conn.query('SELECT available_stock,status FROM supplier_listings WHERE id=? FOR UPDATE',[listing]);
-        if(!stock.length||stock[0].status!=='ACTIVE')
-          throw fail('GROUP_LISTING_CHANGED','Supplier listing unavailable.',409);
-        const [allocations]=await conn.query(
-          "SELECT SUM(allocated_qty) AS reserved FROM supplier_inventory_allocations WHERE supplier_listing_id=? AND status IN ('PENDING','COMMITTED')",[listing]
+      for(const [listingId,entries] of [...byListing.entries()].sort((a,b)=>a[0]-b[0])){
+        const [stock]=await conn.query(
+          `SELECT sl.available_stock,sl.pricing_unit,sl.status,sl.supplier_sku_id,
+                  sk.purchasing_unit,sk.pack_size,sk.pack_unit
+           FROM supplier_listings sl
+           LEFT JOIN supplier_skus sk ON sk.id=sl.supplier_sku_id AND sk.supplier_id=sl.supplier_id
+           WHERE sl.id=? FOR UPDATE`,[listingId]
         );
-        const demand=exact.exactDecimalSum([qty,allocations[0]?.reserved||'0.0000'],4);
-        if(!exact.exactDecimalGte(stock[0].available_stock,demand,4))
+        const listing=stock[0];
+        if(!listing||listing.status!=='ACTIVE')
+          throw fail('GROUP_LISTING_CHANGED','Supplier listing unavailable.',409);
+        const spec={
+          supplier_sku_id:listing.supplier_sku_id,
+          pack_size:listing.pack_size,
+          pack_unit:listing.pack_unit,
+          purchasing_unit:listing.purchasing_unit
+        };
+        let canonicalQty='0.0000';
+        let canonicalUnit=null;
+        for(const entry of entries){
+          const normalized=inventoryAllocationService.normalizeAllocationQuantityToListingUnit({
+            quantity:entry.qty,
+            sourceUnit:entry.unit,
+            listing,
+            spec
+          });
+          canonicalUnit=normalized.unit;
+          canonicalQty=exact.exactDecimalSum([canonicalQty,normalized.allocatedQty],4);
+        }
+        const [allocations]=await conn.query(
+          "SELECT unit,allocated_qty AS qty FROM supplier_inventory_allocations WHERE supplier_listing_id=? AND status IN ('PENDING','COMMITTED') FOR UPDATE",[listingId]
+        );
+        if(allocations.some(a=>unitConversionService.normalizeUnit(a.unit)!==canonicalUnit))
+          throw fail('ALLOCATION_UNIT_MISMATCH','Existing inventory allocations use incompatible units; reconcile inventory before qualifying group.',409);
+        const demand=exact.exactDecimalSum(
+          allocations.map(a=>a.qty).concat([canonicalQty]),4
+        );
+        if(!exact.exactDecimalGte(listing.available_stock,demand,4))
           throw fail('GROUP_STOCK_UNAVAILABLE','Shared stock no longer covers demand.',409);
       }
       const qualification={

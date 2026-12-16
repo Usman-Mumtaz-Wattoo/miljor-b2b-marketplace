@@ -75,6 +75,21 @@ apiClient.interceptors.response.use(
       return apiClient(originalRequest);
     }
 
+    // Option A: Strict Buyer Email Verification — clear stale unverified session and notify UI to route to /verify-email
+    if (
+      error.response?.status === 403 &&
+      error.response?.data?.error?.code === 'EMAIL_NOT_VERIFIED'
+    ) {
+      const reqUrl = originalRequest?.url || '';
+      if (!reqUrl.includes('/auth/login') && !reqUrl.includes('/auth/verify-email')) {
+        inMemoryAccessToken = null;
+        window.dispatchEvent(new CustomEvent('miljor:email-not-verified', {
+          detail: { email: error.response.data.error.email || null }
+        }));
+      }
+      return Promise.reject(error);
+    }
+
     if (!error.response || error.response.status !== 401) {
       return Promise.reject(error);
     }
@@ -114,7 +129,27 @@ apiClient.interceptors.response.use(
 
     try {
       // Call refresh endpoint with HttpOnly cookie
-      const refreshData = await refreshSession();
+      let refreshData;
+      try {
+        refreshData = await refreshSession();
+      } catch (firstErr) {
+        // R3-B/R3-E: If another tab rotated the cookie within the 15s grace window (409 TOKEN_ALREADY_ROTATED),
+        // the backend intentionally preserved the valid cookie. Wait briefly for BroadcastChannel token sync
+        // or perform one bounded refresh retry instead of signing the user out.
+        const isConcurrentRotation =
+          firstErr?.response?.status === 409 &&
+          firstErr?.response?.data?.error?.code === 'TOKEN_ALREADY_ROTATED';
+        if (!isConcurrentRotation) {
+          throw firstErr;
+        }
+        const tokenBeforeWait = inMemoryAccessToken;
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        if (inMemoryAccessToken && inMemoryAccessToken !== tokenBeforeWait) {
+          refreshData = { success: true, data: { token: inMemoryAccessToken } };
+        } else {
+          refreshData = await refreshSession();
+        }
+      }
 
       if (refreshData?.success && refreshData?.data?.token) {
         const newToken = refreshData.data.token;
@@ -122,6 +157,11 @@ apiClient.interceptors.response.use(
 
         // Clean up legacy localStorage storage
         localStorage.removeItem('miljor_token');
+
+        // R3-B: Synchronize refreshed in-memory token back to React AuthContext & peer tabs
+        window.dispatchEvent(new CustomEvent('miljor:token-refreshed', {
+          detail: { token: newToken, user: refreshData.data.user || null }
+        }));
 
         processQueue(null, newToken);
 
@@ -132,10 +172,14 @@ apiClient.interceptors.response.use(
       }
     } catch (refreshErr) {
       processQueue(refreshErr, null);
-      setAccessToken(null);
-      localStorage.removeItem('miljor_token');
-      localStorage.removeItem('miljor_user');
-      window.dispatchEvent(new Event('miljor:auth-expired'));
+      const isTransientServerError =
+        !refreshErr?.response || refreshErr.response.status >= 500;
+      if (!isTransientServerError) {
+        setAccessToken(null);
+        localStorage.removeItem('miljor_token');
+        localStorage.removeItem('miljor_user');
+        window.dispatchEvent(new Event('miljor:auth-expired'));
+      }
       return Promise.reject(refreshErr);
     } finally {
       isRefreshing = false;

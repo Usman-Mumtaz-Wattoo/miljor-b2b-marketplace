@@ -33,6 +33,7 @@ const db = require('../config/db');
 const exactDecimal = require('./exactDecimal');
 const reservationEventService = require('./reservationEventService');
 const supplierEligibilityPolicy = require('./supplierEligibilityPolicy');
+const inventoryAllocationService = require('./inventoryAllocationService');
 
 const DISPUTE_CATEGORIES = [
   'SHORT_QUANTITY',
@@ -1199,6 +1200,7 @@ class DisputeService {
            WHERE id = ?`,
           [dispute.order_id]
         );
+        await inventoryAllocationService.fulfillOrderDirectAllocations(connection, dispute.order_id);
         orderResumed = true;
       }
 
@@ -1376,6 +1378,7 @@ class DisputeService {
              WHERE id = ?`,
             [dispute.order_id]
           );
+          await inventoryAllocationService.fulfillOrderDirectAllocations(connection, dispute.order_id);
           orderResumed = true;
         }
       }
@@ -1528,6 +1531,7 @@ class DisputeService {
                WHERE id = ?`,
               [dispute.order_id]
             );
+            await inventoryAllocationService.fulfillOrderDirectAllocations(connection, dispute.order_id);
             orderResumed = true;
           }
         }

@@ -8,7 +8,7 @@ import apiClient from '../api/client';
 export function SupplierPayoutsPage() {
   const { user, isAuthenticated } = useAuth();
   const [payables, setPayables] = useState([]);
-  const [summary, setSummary] = useState({ total_net_payable_pkr: 0, approved_payout_pkr: 0, held_pkr: 0, available_pkr: 0 });
+  const [summary, setSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
@@ -20,6 +20,8 @@ export function SupplierPayoutsPage() {
       setPayables(res?.data?.data?.payables || []);
       setSummary(res?.data?.data?.summary || { total_net_payable_pkr: 0, approved_payout_pkr: 0, held_pkr: 0, available_pkr: 0 });
     } catch (err) {
+      setPayables([]);
+      setSummary(null);
       setError(err.response?.data?.error?.message || 'Unable to load supplier payouts.');
     } finally {
       setLoading(false);
@@ -35,13 +37,13 @@ export function SupplierPayoutsPage() {
 
   return (
     <AppShell>
-      <div className="miljor-fade-up max-w-6xl mx-auto p-4 sm:p-6 space-y-6">
+      <div className="miljor-fade-up w-full max-w-full mx-auto p-4 sm:p-6 space-y-6">
         <header className="rounded-3xl border border-[var(--border-default)] bg-[var(--bg-surface)] p-5 sm:p-6 shadow-sm flex flex-wrap items-center justify-between gap-4">
           <div className="space-y-1">
             <div className="flex items-center gap-2">
               <Building2 className="w-5 h-5 text-[var(--brand-accent)]" />
               <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[var(--text-primary)]">
-                Payouts &amp; Earnings
+                Payouts
               </h1>
             </div>
             <p className="text-xs sm:text-sm text-[var(--text-secondary)]">
@@ -75,25 +77,25 @@ export function SupplierPayoutsPage() {
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <span className="text-xs text-[var(--text-muted)] block">Approved Payouts</span>
             <span className="mt-1.5 block text-2xl font-bold font-mono tabular-nums text-[var(--text-primary)]">
-              PKR {Number(summary.approved_payout_pkr || 0).toLocaleString()}
+              {error || !summary ? (loading ? 'Loading…' : 'Unavailable') : `PKR ${Number(summary.approved_payout_pkr || 0).toLocaleString()}`}
             </span>
           </div>
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <span className="text-xs text-[var(--text-muted)] block">Awaiting Admin Release</span>
             <span className="mt-1.5 block text-2xl font-bold font-mono tabular-nums text-[var(--text-primary)]">
-              PKR {Number(summary.available_pkr || 0).toLocaleString()}
+              {error || !summary ? (loading ? 'Loading…' : 'Unavailable') : `PKR ${Number(summary.available_pkr || 0).toLocaleString()}`}
             </span>
           </div>
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <span className="text-xs text-[var(--text-muted)] block">Held in Escrow</span>
             <span className="mt-1.5 block text-2xl font-bold font-mono tabular-nums text-[var(--text-primary)]">
-              PKR {Number(summary.held_pkr || 0).toLocaleString()}
+              {error || !summary ? (loading ? 'Loading…' : 'Unavailable') : `PKR ${Number(summary.held_pkr || 0).toLocaleString()}`}
             </span>
           </div>
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
             <span className="text-xs text-[var(--text-muted)] block">Total Net Earnings</span>
             <span className="mt-1.5 block text-2xl font-bold font-mono tabular-nums text-[var(--text-primary)]">
-              PKR {Number(summary.total_net_payable_pkr || 0).toLocaleString()}
+              {error || !summary ? (loading ? 'Loading…' : 'Unavailable') : `PKR ${Number(summary.total_net_payable_pkr || 0).toLocaleString()}`}
             </span>
           </div>
         </div>
@@ -102,11 +104,15 @@ export function SupplierPayoutsPage() {
           <div className="flex items-center justify-between gap-2">
             <h2 className="text-base font-semibold text-[var(--text-primary)]">Order Payables &amp; Disbursement History</h2>
             <span className="px-2.5 py-0.5 rounded-full text-[11px] font-semibold border miljor-badge-pending">
-              {payables.length} Record(s)
+              {error ? 'Error' : `${payables.length} Record(s)`}
             </span>
           </div>
           {loading && payables.length === 0 ? (
             <p className="text-xs text-[var(--text-muted)]">Loading payout records…</p>
+          ) : error ? (
+            <p className="text-xs text-[var(--text-muted)]">
+              Unable to load payout records right now. Click Refresh to try again.
+            </p>
           ) : payables.length === 0 ? (
             <p className="text-xs text-[var(--text-muted)]">
               No accrued payables yet. Payables appear once buyer orders are paid, delivered, and accrued by Admin.
@@ -125,9 +131,20 @@ export function SupplierPayoutsPage() {
                         </span>
                       )}
                     </div>
-                    <p className="text-[var(--text-secondary)] tabular-nums">
-                      Gross: PKR {Number(p.gross_amount || 0).toLocaleString()} · Commission ({p.commission_rate_percent}%): -PKR {Number(p.commission_amount || 0).toLocaleString()} · Net Payable: <strong className="text-[var(--text-primary)]">PKR {Number(p.net_payable_amount || 0).toLocaleString()}</strong>
-                    </p>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-x-4 gap-y-1 text-[var(--text-secondary)] tabular-nums pt-0.5">
+                      <span>
+                        Gross: <strong className="font-medium text-[var(--text-primary)]">PKR {Number(p.gross_amount || 0).toLocaleString()}</strong>
+                      </span>
+                      <span>
+                        Delivery Fee: <strong className="font-medium text-[var(--text-primary)]">+PKR {Number(p.delivery_fee_amount || 0).toLocaleString()}</strong>
+                      </span>
+                      <span>
+                        Commission ({p.commission_rate_percent}%): <strong className="font-medium text-[var(--text-primary)]">-PKR {Number(p.commission_amount || 0).toLocaleString()}</strong>
+                      </span>
+                      <span>
+                        Net Payable: <strong className="text-[var(--text-primary)]">PKR {Number(p.net_payable_amount || 0).toLocaleString()}</strong>
+                      </span>
+                    </div>
                     {p.disbursement_code && (
                       <p className="text-[11px] font-mono text-[var(--text-muted)]">
                         Disbursement Ref: {p.disbursement_code}

@@ -209,7 +209,7 @@ export const SupplierBusinessProfileEditor = ({ initialProfile, onProfileUpdated
           <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] space-y-3">
             <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
               <MapPin className="w-4 h-4 text-[var(--text-muted)]" />
-              <span>Primary Facility Hub &amp; Cluster</span>
+              <span>Facility</span>
             </div>
             <dl className="space-y-2 text-xs">
               <div>
@@ -221,7 +221,7 @@ export const SupplierBusinessProfileEditor = ({ initialProfile, onProfileUpdated
                 <dd className="text-[var(--text-secondary)] break-words">{initialProfile?.warehouse_address || '—'}</dd>
               </div>
               <div>
-                <dt className="text-[var(--text-muted)]">Tax &amp; Food License</dt>
+                <dt className="text-[var(--text-muted)]">License</dt>
                 <dd className="text-[var(--text-secondary)]">
                   {initialProfile?.tax_ntn || 'N/A'} · {initialProfile?.food_license_no || 'N/A'}
                 </dd>
@@ -260,7 +260,7 @@ export const SupplierBusinessProfileEditor = ({ initialProfile, onProfileUpdated
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-[var(--border-subtle)] pb-4">
           <div className="space-y-1">
             <h2 className="font-display text-lg font-semibold text-[var(--text-primary)]">
-              Edit Business Profile &amp; Facility Hub
+              Edit Profile
             </h2>
             <p className="text-xs text-[var(--text-secondary)] flex items-center gap-1.5">
               <ShieldCheck className="w-4 h-4 text-[var(--brand-accent)] shrink-0" />

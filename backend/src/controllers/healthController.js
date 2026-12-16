@@ -44,7 +44,7 @@ class HealthController {
    * Kubernetes / Load Balancer Readiness probe. Confirms database connectivity.
    */
   async getReadiness(req, res) {
-    const timeoutMs = 2000;
+    const timeoutMs = process.env.VERCEL === '1' ? 6000 : 2000;
     let timeoutHandle;
 
     try {

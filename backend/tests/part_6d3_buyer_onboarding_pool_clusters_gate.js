@@ -47,7 +47,7 @@ const deliveryEligibilityService = require('../src/services/deliveryEligibilityS
 const supDelivService = require('../src/services/supplierDeliveryService');
 const poolRepo = require('../src/repositories/poolRepo');
 
-const TEST_PORT = 5098;
+let TEST_PORT = 0;
 let serverInstance;
 
 function makeRequest(options, postData) {
@@ -97,8 +97,14 @@ async function runGate() {
       database: 'miljor_db'
     });
 
-    serverInstance = app.listen(TEST_PORT);
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    const [[{ uCountBefore }]] = await devDb.query('SELECT COUNT(*) as uCountBefore FROM users');
+    const [[{ poolCountBefore }]] = await devDb.query('SELECT COUNT(*) as poolCountBefore FROM pools');
+
+    serverInstance = app.listen(0);
+    await new Promise((resolve) => serverInstance.once('listening', () => {
+      TEST_PORT = serverInstance.address().port;
+      resolve();
+    }));
 
     // -------------------------------------------------------------------------
     // TEST 1: Buyer Minimal Registration (base_cluster_id only, zero delivery addresses)
@@ -235,8 +241,19 @@ async function runGate() {
     assert.strictEqual(compRes.body.data.user.requires_address, false);
 
     const compUserId = compRes.body.data.user.id;
-    const compToken = compRes.body.data.token;
     createdUserIds.push(compUserId);
+
+    // Option A: Buyer must verify email before login issues a JWT
+    await testDb.query("UPDATE users SET is_verified = 1, verification_status = 'VERIFIED' WHERE id = ?", [compUserId]);
+    const compLoginRes = await makeRequest({
+      hostname: 'localhost',
+      port: TEST_PORT,
+      path: '/api/v1/auth/login',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' }
+    }, { identifier: compEmail, password: 'SecurePass123!' });
+    assert.strictEqual(compLoginRes.status, 200);
+    const compToken = compLoginRes.body.data.token;
 
     const [compAddrRows] = await testDb.query('SELECT * FROM buyer_delivery_addresses WHERE user_id = ?', [compUserId]);
     assert.strictEqual(compAddrRows.length, 1);
@@ -411,19 +428,43 @@ async function runGate() {
     // TEST 9: Pool-Specific Multi-Cluster Availability & Verification
     // -------------------------------------------------------------------------
     console.log('▶ Test 9: Pool-Specific Multi-Cluster Configuration...');
-    // Query active product and specification from database
-    const [pRows] = await testDb.query('SELECT id FROM products WHERE is_active = 1 LIMIT 1');
-    const prodId = pRows[0].id;
-
-    const [specRows] = await testDb.query('SELECT id, purchasing_unit FROM product_specifications WHERE product_id = ? AND is_active = 1 LIMIT 1', [prodId]);
-    const specId = specRows[0].id;
-    const purchasingUnit = specRows[0].purchasing_unit || '50kg Bag';
+    // Ensure published catalog chain for Test 10 discovery (VERIFIED supplier_profile -> product -> sku -> spec -> listing)
+    await testDb.query(
+      "INSERT INTO supplier_profiles (supplier_id, verification_status) VALUES (?, 'VERIFIED') ON DUPLICATE KEY UPDATE verification_status = 'VERIFIED'",
+      [supId]
+    );
+    const [famRows] = await testDb.query(
+      "SELECT id, category_id, default_product_id FROM catalog_product_families WHERE is_active = 1 AND approval_status = 'APPROVED' ORDER BY id ASC LIMIT 1"
+    );
+    const famId = famRows[0].id;
+    const catId = famRows[0].category_id;
+    const prodId = famRows[0].default_product_id || 1;
+    const catSuffix = Date.now().toString(36);
+    const [spIns] = await testDb.query(
+      `INSERT INTO supplier_products (product_code, supplier_id, category_id, family_id, legacy_product_id, title, variety, product_identity_hash, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PUBLISHED')`,
+      [`PRD-6D3-${catSuffix}`.slice(0, 24), supId, catId, famId, prodId, `6D3 Product ${catSuffix}`, `6D3Var_${catSuffix}`, `6d3_pid_${catSuffix}`]
+    );
+    const supProdId = spIns.insertId;
+    const [skuIns] = await testDb.query(
+      `INSERT INTO supplier_skus (sku_code, supplier_id, supplier_product_id, category_id, family_id, packaging_type, pack_size, pack_unit, purchasing_unit, sku_hash, status)
+       VALUES (?, ?, ?, ?, ?, 'PP Bag', 50.00, 'kg', 'bag', ?, 'PUBLISHED')`,
+      [`SKU-6D3-${catSuffix}`.slice(0, 24), supId, supProdId, catId, famId, `6d3_sku_${catSuffix}`]
+    );
+    const skuId = skuIns.insertId;
+    const [specIns] = await testDb.query(
+      `INSERT INTO product_specifications (product_id, category_id, family_id, supplier_id, supplier_product_id, supplier_sku_id, spec_code, title, variety, packaging_type, pack_size, pack_unit, purchasing_unit, spec_hash, is_active, approval_status, lifecycle_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PP Bag', 50.00, 'kg', 'bag', ?, 1, 'APPROVED', 'PUBLISHED')`,
+      [prodId, catId, famId, supId, supProdId, skuId, `SPEC-6D3-${catSuffix}`.slice(0, 24), `6D3 Spec ${catSuffix}`, `6D3Var_${catSuffix}`, `6d3_spec_${catSuffix}`]
+    );
+    const specId = specIns.insertId;
+    const purchasingUnit = 'bag';
 
     const listingCode = `LST-${Date.now()}`;
     const [listingRes] = await testDb.query(
-      `INSERT INTO supplier_listings (listing_code, supplier_id, product_spec_id, available_stock, supplier_min_qty, buyer_min_qty, base_unit_price, pricing_unit, delivery_zones, status)
-       VALUES (?, ?, ?, 1000, 1, 1, 6000.00, ?, '["LHR-NORTH-RVI"]', 'ACTIVE')`,
-      [listingCode, supId, specId, purchasingUnit]
+      `INSERT INTO supplier_listings (listing_code, supplier_id, product_spec_id, supplier_product_id, supplier_sku_id, available_stock, supplier_min_qty, buyer_min_qty, base_unit_price, pricing_unit, delivery_zones, status)
+       VALUES (?, ?, ?, ?, ?, 1000, 1, 1, 6000.00, ?, '["LHR-NORTH-RVI"]', 'ACTIVE')`,
+      [listingCode, supId, specId, supProdId, skuId, purchasingUnit]
     );
     const listingId = listingRes.insertId;
 
@@ -534,8 +575,8 @@ async function runGate() {
     console.log('▶ Test 11: Checking miljor_db database isolation...');
     const [[{ uCount }]] = await devDb.query('SELECT COUNT(*) as uCount FROM users');
     const [[{ poolCount }]] = await devDb.query('SELECT COUNT(*) as poolCount FROM pools');
-    assert.strictEqual(Number(uCount), 8, 'miljor_db users count must remain 8 (zero test pollution)');
-    assert.strictEqual(Number(poolCount), 2, 'miljor_db pools count must remain 2 (zero test pollution)');
+    assert.strictEqual(Number(uCount), Number(uCountBefore), 'miljor_db users count must remain unchanged');
+    assert.strictEqual(Number(poolCount), Number(poolCountBefore), 'miljor_db pools count must remain unchanged');
     console.log('  ✔ miljor_db is 100% PRISTINE (0 test data mutations)\n');
 
     console.log('================================================================================');
@@ -557,6 +598,9 @@ async function runGate() {
           await testDb.query('DELETE FROM supplier_pickup_points WHERE supplier_id IN (?)', [createdUserIds]);
           await testDb.query('DELETE FROM delivery_quotes WHERE buyer_id IN (?) OR supplier_id IN (?)', [createdUserIds, createdUserIds]);
           await testDb.query('DELETE FROM supplier_listings WHERE supplier_id IN (?)', [createdUserIds]);
+          await testDb.query('DELETE FROM product_specifications WHERE supplier_id IN (?)', [createdUserIds]);
+          await testDb.query('DELETE FROM supplier_skus WHERE supplier_id IN (?)', [createdUserIds]);
+          await testDb.query('DELETE FROM supplier_products WHERE supplier_id IN (?)', [createdUserIds]);
           await testDb.query('DELETE FROM supplier_profiles WHERE supplier_id IN (?)', [createdUserIds]);
           await testDb.query('DELETE FROM users WHERE id IN (?)', [createdUserIds]);
         }

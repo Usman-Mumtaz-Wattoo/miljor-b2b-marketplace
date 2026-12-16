@@ -4,7 +4,7 @@
 // Full Cluster Filtering, Fulfillment Mode Pills, Remote Pickup Inclusion,
 // Buyer Base Cluster Defaulting, and Quiet-Luxury B2B Aesthetic
 // =============================================================================
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {useSearchParams} from 'react-router-dom';
 import {BuyerPoolCard} from '../components/pools/BuyerPoolCard';
 import unifiedPoolsApi from '../api/unifiedPools';
@@ -13,6 +13,7 @@ import { geoApi } from '../api/geo';
 import { useAuth } from '../context/AuthContext';
 import { Skeleton } from '../components/ui/Skeleton';
 import { AppShell } from '../components/layout/AppShell';
+import { fetchWithNavCache, getCachedValue } from '../utils/navCache';
 import {
   Search,
   Layers,
@@ -55,39 +56,49 @@ export const PoolsPage = () => {
     setPoolType(['ALL','REGULAR','FLASH'].includes(requestedPoolType)?requestedPoolType:'ALL');
     setNextCursor(null);
   },[requestedPoolType]);
-  const [serverTime,setServerTime]=useState(null);
-  const [nextCursor,setNextCursor]=useState(null);
-  const [loadingMore,setLoadingMore]=useState(false);
-
-  const [pools, setPools] = useState([]);
-  const [families, setFamilies] = useState([]);
-  const [catalogCategories, setCatalogCategories] = useState([]);
-  const [clusters, setClusters] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-
-  // Filter States
+  // Filter States (moved above cache seed so initial state can read matching cache)
   const [selectedCategory, setSelectedCategory] = useState('All Commodities');
   const [selectedClusterId, setSelectedClusterId] = useState(user?.base_cluster_id ? String(user.base_cluster_id) : '');
   const [selectedFulfillmentMode, setSelectedFulfillmentMode] = useState('ALL');
   const [includeAllPickup, setIncludeAllPickup] = useState(true);
   const [searchQuery, setSearchQuery] = useState(searchParams.get('search')||'');
   const [debouncedSearch,setDebouncedSearch]=useState(searchParams.get('search')||'');
+
+  const initialDiscoverKey = `pools:discover:${poolType}::${selectedClusterId || ''}::${includeAllPickup}:${debouncedSearch.trim()}`;
+  const cachedPoolsRes = getCachedValue(initialDiscoverKey, 15000)?.data;
+  const cachedFamiliesRes = getCachedValue('ref:catalog:families', 300000)?.data;
+  const cachedCategoriesRes = getCachedValue('ref:catalog:categories', 300000)?.data;
+  const cachedClustersRes = getCachedValue('ref:geo:clusters', 300000)?.data;
+
+  const [serverTime,setServerTime]=useState(() => cachedPoolsRes?.data?.server_time || null);
+  const [nextCursor,setNextCursor]=useState(() => cachedPoolsRes?.data?.next_cursor || null);
+  const [loadingMore,setLoadingMore]=useState(false);
+
+  const [pools, setPools] = useState(() => (cachedPoolsRes?.success && Array.isArray(cachedPoolsRes.data?.pools) ? cachedPoolsRes.data.pools : []));
+  const [families, setFamilies] = useState(() => (cachedFamiliesRes?.success && Array.isArray(cachedFamiliesRes.data?.families) ? cachedFamiliesRes.data.families : []));
+  const [catalogCategories, setCatalogCategories] = useState(() => (cachedCategoriesRes?.success && Array.isArray(cachedCategoriesRes.data?.categories) ? cachedCategoriesRes.data.categories : []));
+  const [clusters, setClusters] = useState(() => (cachedClustersRes?.success && Array.isArray(cachedClustersRes.data?.clusters) ? cachedClustersRes.data.clusters : []));
+  const [loading, setLoading] = useState(!(cachedPoolsRes?.success && Array.isArray(cachedPoolsRes.data?.pools)));
+  const [error, setError] = useState(null);
+
   useEffect(()=>{const timer=setTimeout(()=>setDebouncedSearch(searchQuery),300);return()=>clearTimeout(timer)},[searchQuery]);
   const [viewMode, setViewMode] = useState('pools'); // 'pools' or 'catalog'
 
-  // Update default cluster if user logs in or profile changes
+  const hasInitializedClusterRef = useRef(Boolean(user?.base_cluster_id));
+
+  // Initialize default cluster once when user logs in; never override an explicit "All Lahore Clusters" ("") selection
   useEffect(() => {
-    if (user?.base_cluster_id && !selectedClusterId) {
+    if (!hasInitializedClusterRef.current && user?.base_cluster_id) {
+      hasInitializedClusterRef.current = true;
       setSelectedClusterId(String(user.base_cluster_id));
     }
-  }, [user, selectedClusterId]);
+  }, [user?.base_cluster_id]);
 
-  // Load Clusters once
+  // Load Clusters once (cached across SPA navigations)
   useEffect(() => {
     async function loadClusters() {
       try {
-        const res = await geoApi.getClusters();
+        const res = await fetchWithNavCache('ref:geo:clusters', () => geoApi.getClusters(), { ttlMs: 300000 });
         if (res?.success && res.data?.clusters) {
           setClusters(res.data.clusters);
         }
@@ -98,26 +109,30 @@ export const PoolsPage = () => {
     loadClusters();
   }, []);
 
-  const fetchData = useCallback(async () => {
-    setLoading(true);
+  const fetchData = useCallback(async (force = false) => {
     setError(null);
+    const categoryParam = selectedCategory !== 'All Commodities' ? Number(selectedCategory) : undefined;
+    const clusterParam = selectedClusterId ? Number(selectedClusterId) : undefined;
+    const modeParam = selectedFulfillmentMode === 'ALL' ? undefined : selectedFulfillmentMode;
+    const discoverKey = `pools:discover:${poolType}:${categoryParam || ''}:${clusterParam || ''}:${modeParam || ''}:${includeAllPickup}:${debouncedSearch.trim()}`;
+    if (!force && pools.length === 0) setLoading(true);
     try {
-      const categoryParam = selectedCategory !== 'All Commodities' ? Number(selectedCategory) : undefined;
-      const clusterParam = selectedClusterId ? Number(selectedClusterId) : undefined;
-      const modeParam = selectedFulfillmentMode === 'ALL' ? undefined : selectedFulfillmentMode;
-
       const [poolsRes, familiesRes, categoriesRes] = await Promise.all([
-        unifiedPoolsApi.discover({
-          type:poolType,
-          category_id:categoryParam,
-          cluster_id:clusterParam,
-          fulfillment_mode:modeParam,
-          include_all_pickup:includeAllPickup,
-          search:debouncedSearch.trim()||undefined,
-          limit:100
-        }),
-        catalogApi.getFamilies(),
-        catalogApi.getCategories()
+        fetchWithNavCache(
+          discoverKey,
+          () => unifiedPoolsApi.discover({
+            type:poolType,
+            category_id:categoryParam,
+            cluster_id:clusterParam,
+            fulfillment_mode:modeParam,
+            include_all_pickup:includeAllPickup,
+            search:debouncedSearch.trim()||undefined,
+            limit:100
+          }),
+          { ttlMs: 15000, force }
+        ),
+        fetchWithNavCache('ref:catalog:families', () => catalogApi.getFamilies(), { ttlMs: 300000 }),
+        fetchWithNavCache('ref:catalog:categories', () => catalogApi.getCategories(), { ttlMs: 300000 }),
       ]);
       setPools(poolsRes.success&&Array.isArray(poolsRes.data?.pools)?poolsRes.data.pools:[]);
       setServerTime(poolsRes.data?.server_time||null);
@@ -183,7 +198,7 @@ export const PoolsPage = () => {
 
   return (
     <AppShell title="Wholesale Procurement Pools">
-      <div className="miljor-fade-up p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-6">
+      <div className="miljor-fade-up p-4 sm:p-6 lg:p-8 w-full max-w-full mx-auto space-y-6">
         {/* Marketplace Search & Discovery Controls */}
         <div
           className="p-5 sm:p-6 rounded-3xl border shadow-xs space-y-4"
@@ -196,7 +211,7 @@ export const PoolsPage = () => {
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
             {/* View Mode Toggle: Live Pools vs Staple Catalog */}
             <div
-              className="inline-flex p-1 rounded-2xl border text-xs font-semibold self-start"
+              className="inline-flex flex-wrap max-w-full p-1 rounded-2xl border text-xs font-semibold self-start"
               style={{
                 backgroundColor: 'var(--bg-input)',
                 borderColor: 'var(--border-subtle)',
@@ -205,7 +220,7 @@ export const PoolsPage = () => {
               <button
                 type="button"
                 onClick={() => handleViewChange('pools')}
-                className={`px-3.5 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
+                className={`px-2.5 sm:px-3.5 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
                   viewMode === 'pools' ? 'shadow-xs font-bold' : 'hover:text-[var(--text-primary)]'
                 }`}
                 style={{
@@ -225,7 +240,7 @@ export const PoolsPage = () => {
               <button
                 type="button"
                 onClick={() => handleViewChange('catalog')}
-                className={`px-3.5 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
+                className={`px-2.5 sm:px-3.5 py-1.5 rounded-xl transition-all flex items-center gap-1.5 cursor-pointer ${
                   viewMode === 'catalog' ? 'shadow-xs font-bold' : 'hover:text-[var(--text-primary)]'
                 }`}
                 style={{

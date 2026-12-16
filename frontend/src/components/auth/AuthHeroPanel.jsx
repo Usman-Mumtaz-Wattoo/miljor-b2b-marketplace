@@ -8,24 +8,101 @@ import React from 'react';
 import { useTheme } from '../../context/ThemeContext';
 
 import signInHeroDark from '../../assets/hero/miljor-rice-hero-dark.png';
+import signInHeroDarkWebp from '../../assets/hero/miljor-rice-hero-dark.webp';
 import signInHeroLight from '../../assets/hero/miljor-rice-hero-light.png';
+import signInHeroLightWebp from '../../assets/hero/miljor-rice-hero-light.webp';
 import registerHeroImg from '../../assets/premium_rice_sack.jpg';
+import registerHeroWebp from '../../assets/premium_rice_sack.webp';
+import mobileSignInBgImg from '../../assets/landing/miljor-flour-milling-hero.jpg';
+import mobileSignInBgWebp from '../../assets/landing/miljor-flour-milling-hero.webp';
+import mobileRecoveryBgImg from '../../assets/landing/miljor-sugar-sweeteners-hero.jpg';
+import mobileRecoveryBgWebp from '../../assets/landing/miljor-sugar-sweeteners-hero.webp';
+import mobileVerifyBgImg from '../../assets/landing/miljor-chana-dal-premium.webp';
+
+/**
+ * Mobile-only (< lg) outer-page background image configuration.
+ * Uses cohesive editorial procurement photography over the untouched original
+ * var(--bg-auth) theme canvas (no overlays, tints, filters, or blend modes).
+ * Desktop AuthHeroPanel images remain completely unchanged.
+ */
+export function getMobileAuthBgConfig(pageType = 'signin', isDark = false) {
+  if (pageType === 'register') {
+    return {
+      src: registerHeroImg,
+      webpSrc: registerHeroWebp,
+      opacity: isDark ? 0.30 : 0.26,
+      objectPosition: '58% 45%',
+    };
+  }
+  if (pageType === 'forgot-password') {
+    return {
+      src: mobileRecoveryBgImg,
+      webpSrc: mobileRecoveryBgWebp,
+      opacity: isDark ? 0.32 : 0.28,
+      objectPosition: '68% 42%',
+    };
+  }
+  if (pageType === 'verify-email') {
+    return {
+      src: mobileVerifyBgImg,
+      webpSrc: mobileVerifyBgImg,
+      opacity: isDark ? 0.28 : 0.24,
+      objectPosition: '50% 45%',
+    };
+  }
+  return {
+    src: mobileSignInBgImg,
+    webpSrc: mobileSignInBgWebp,
+    opacity: isDark ? 0.32 : 0.28,
+    objectPosition: '66% 45%',
+  };
+}
+
+export function getAuthHeroContent(pageType = 'signin', role = 'BUYER', isDark = false) {
+  const heroImage = pageType === 'register'
+    ? registerHeroImg
+    : (isDark ? signInHeroDark : signInHeroLight);
+  const heroImageWebp = pageType === 'register'
+    ? registerHeroWebp
+    : (isDark ? signInHeroDarkWebp : signInHeroLightWebp);
+
+  const heading = pageType === 'signin'
+    ? 'Welcome back'
+    : pageType === 'forgot-password'
+    ? 'Welcome to MilJor'
+    : pageType === 'verify-email'
+    ? 'Verify your email'
+    : role === 'SUPPLIER'
+    ? 'Grow with MilJor'
+    : 'Buy better, together';
+
+  const supportingCopy = pageType === 'signin'
+    ? 'Everything you need to manage procurement.'
+    : pageType === 'forgot-password'
+    ? 'Securely recover your account.'
+    : pageType === 'verify-email'
+    ? 'Confirm your account to start procuring.'
+    : role === 'SUPPLIER'
+    ? 'Connect with buyers and manage orders.'
+    : 'Discover suppliers and better prices.';
+
+  const highlights = pageType !== 'register'
+    ? []
+    : role === 'SUPPLIER'
+    ? ['Reach business buyers', 'Manage products and orders']
+    : ['Find trusted suppliers', 'Unlock wholesale prices'];
+
+  return { heroImage, heroImageWebp, heading, supportingCopy, highlights };
+}
 
 export function AuthHeroPanel({
-  pageType = 'signin', // 'signin' | 'register' | 'forgot-password'
+  pageType = 'signin', // 'signin' | 'register' | 'forgot-password' | 'verify-email'
   role = 'BUYER', // 'BUYER' | 'SUPPLIER'
   showBackgroundImage = true,
   className = '',
 }) {
   const { isDark } = useTheme();
-
-  // Distinct image selection
-  let heroImage = signInHeroDark;
-  if (pageType === 'signin') {
-    heroImage = isDark ? signInHeroDark : signInHeroLight;
-  } else {
-    heroImage = registerHeroImg;
-  }
+  const { heroImage, heroImageWebp, heading, supportingCopy, highlights } = getAuthHeroContent(pageType, role, isDark);
 
   // Theme-aware color tokens
   const colors = isDark
@@ -64,30 +141,7 @@ export function AuthHeroPanel({
         imageOverlay: 'linear-gradient(180deg, rgba(246,240,230,0.69) 0%, rgba(234,221,199,0.81) 100%)',
       };
 
-  // Minimal, role-aware copy; original illustration and theme colors stay unchanged.
-  const heading = pageType === 'signin'
-    ? 'Welcome back'
-    : pageType === 'forgot-password'
-    ? 'Welcome to MilJor'
-    : role === 'SUPPLIER'
-    ? 'Grow with MilJor'
-    : 'Buy better, together';
-
-  const supportingCopy = pageType === 'signin'
-    ? 'Everything you need to manage procurement.'
-    : pageType === 'forgot-password'
-    ? 'Securely recover your account.'
-    : role === 'SUPPLIER'
-    ? 'Connect with buyers and manage orders.'
-    : 'Discover suppliers and better prices.';
-
-  const isCompactTopHero = pageType === 'signin' || pageType === 'forgot-password';
-
-  const highlights = pageType !== 'register'
-    ? []
-    : role === 'SUPPLIER'
-    ? ['Reach business buyers', 'Manage products and orders']
-    : ['Find trusted suppliers', 'Unlock wholesale prices'];
+  const isCompactTopHero = pageType === 'signin' || pageType === 'forgot-password' || pageType === 'verify-email';
 
   return (
     <div
@@ -101,15 +155,18 @@ export function AuthHeroPanel({
       {/* Background Hero Layer */}
       {showBackgroundImage && (
         <div className="absolute inset-0 z-0 pointer-events-none select-none">
-          <img
-            src={heroImage}
-            alt="MilJor Commodity Procurement"
-            className="w-full h-full object-cover object-center transition-transform duration-700 scale-102"
-            style={{
-              opacity: colors.imageOpacity,
-              mixBlendMode: colors.imageBlend,
-            }}
-          />
+          <picture className="block w-full h-full">
+            {heroImageWebp && <source srcSet={heroImageWebp} type="image/webp" />}
+            <img
+              src={heroImage}
+              alt="MilJor Commodity Procurement"
+              className="w-full h-full object-cover object-center transition-transform duration-700 scale-102"
+              style={{
+                opacity: colors.imageOpacity,
+                mixBlendMode: colors.imageBlend,
+              }}
+            />
+          </picture>
           {/* Subtle gradient overlay tuned specifically for light vs dark */}
           <div
             className="absolute inset-0"

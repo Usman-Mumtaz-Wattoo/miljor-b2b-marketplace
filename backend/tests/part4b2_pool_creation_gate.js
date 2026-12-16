@@ -80,6 +80,20 @@ async function runPart4B2GateTests() {
   // Snapshot initial pools state
   const [poolsBefore] = await db.query('SELECT id, pool_code, status FROM pools WHERE id IN (1, 2)');
 
+  // Read-only snapshot of miljor_db.pools before suite execution (Test 21)
+  const devConnBefore = await mysql.createConnection({
+    host: process.env.DB_HOST || 'localhost',
+    user: process.env.DB_USER || 'root',
+    password: process.env.DB_PASSWORD || '',
+    database: 'miljor_db'
+  });
+  const [devPoolsBeforeRows] = await devConnBefore.query('SELECT COUNT(*) AS count, COALESCE(MAX(id), 0) AS max_id FROM pools');
+  const devPoolsBefore = {
+    count: Number(devPoolsBeforeRows[0].count),
+    maxId: Number(devPoolsBeforeRows[0].max_id)
+  };
+  await devConnBefore.end();
+
   let createdPoolId = null;
 
   try {
@@ -387,26 +401,57 @@ async function runPart4B2GateTests() {
       pass('14. Past expiration timestamp rejected with 400 INVALID_EXPIRY');
     } catch (e) { fail('14. Invalid expiration rejected', e); }
 
-    // 15. Correct packaging conversion & inventory feasibility check
+    // 15. Correct packaging conversion & inventory feasibility check (isolated disposable listing fixture)
     try {
-      // Listing 1 has available_stock = 500 bags. Requesting 600 bags should exceed inventory
-      const resExceed = await api('/api/v1/pools', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${supplier1Token}` },
-        body: {
-          product_id: 1,
-          product_spec_id: 1,
-          supplier_listing_id: 1,
-          target_qty: 600,
-          supplier_min_qty: 100,
-          buyer_min_qty: 1,
-          duration_days: 7
-        }
-      });
+      const t15Suffix = `${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 5)}`;
+      const t15ListingCode = `P4B2-T15-${t15Suffix}`;
+      let dispListingId = null;
 
-      assert.strictEqual(resExceed.status, 400, `Expected 400, got ${resExceed.status}`);
-      assert.strictEqual(resExceed.body.error.code, 'INSUFFICIENT_INVENTORY');
-      pass('15. Inventory feasibility check rejects pools exceeding available stock (400 INSUFFICIENT_INVENTORY)');
+      try {
+        const [unusedSpecs] = await db.query(
+          `SELECT id, product_id FROM product_specifications
+           WHERE id NOT IN (
+             SELECT product_spec_id FROM supplier_listings
+             WHERE supplier_id = 2 AND product_spec_id IS NOT NULL
+           )
+           ORDER BY id ASC LIMIT 1`
+        );
+        assert.ok(unusedSpecs.length > 0, 'An unused product_specification must exist for disposable supplier 2 listing fixture');
+        const dispSpecId = unusedSpecs[0].id;
+        const dispProductId = unusedSpecs[0].product_id;
+
+        const [insListing] = await db.query(
+          `INSERT INTO supplier_listings
+             (listing_code, supplier_id, product_spec_id, available_stock, base_unit_price, pricing_unit, price_per_base_unit, currency, supplier_min_qty, buyer_min_qty, delivery_zones, delivery_fee_policy, fulfilment_lead_time_days, status)
+           VALUES (?, 2, ?, 500.00, 4800.00, 'bag', 192.0000, 'PKR', 20.00, 1.00, '["Gulberg"]', 'INCLUDED_IN_PRICE', 1, 'ACTIVE')`,
+          [t15ListingCode, dispSpecId]
+        );
+        dispListingId = insListing.insertId;
+
+        // Disposable listing has available_stock = 500 bags. Requesting 600 bags must exceed inventory
+        const resExceed = await api('/api/v1/pools', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supplier1Token}` },
+          body: {
+            product_id: dispProductId,
+            product_spec_id: dispSpecId,
+            supplier_listing_id: dispListingId,
+            target_qty: 600,
+            supplier_min_qty: 100,
+            buyer_min_qty: 1,
+            duration_days: 7
+          }
+        });
+
+        assert.strictEqual(resExceed.status, 400, `Expected 400, got ${resExceed.status}`);
+        assert.strictEqual(resExceed.body.error.code, 'INSUFFICIENT_INVENTORY');
+        pass('15. Inventory feasibility check rejects pools exceeding available stock (400 INSUFFICIENT_INVENTORY)');
+      } finally {
+        if (dispListingId) {
+          await db.query('DELETE FROM pools WHERE supplier_listing_id = ?', [dispListingId]);
+          await db.query('DELETE FROM supplier_listings WHERE id = ? AND listing_code = ?', [dispListingId, t15ListingCode]);
+        }
+      }
     } catch (e) { fail('15. Correct packaging conversion & inventory feasibility check', e); }
 
     // 16. Incompatible kg / L comparison rejected
@@ -528,9 +573,10 @@ async function runPart4B2GateTests() {
         password: process.env.DB_PASSWORD || '',
         database: 'miljor_db'
       });
-      const [devPools] = await devConn.query('SELECT COUNT(*) as count FROM pools');
-      assert.strictEqual(devPools[0].count, 2, 'miljor_db must have exactly 2 pools (untouched)');
+      const [devPools] = await devConn.query('SELECT COUNT(*) AS count, COALESCE(MAX(id), 0) AS max_id FROM pools');
       await devConn.end();
+      assert.strictEqual(Number(devPools[0].count), devPoolsBefore.count, 'miljor_db pools COUNT(*) must remain unchanged');
+      assert.strictEqual(Number(devPools[0].max_id), devPoolsBefore.maxId, 'miljor_db pools MAX(id) must remain unchanged');
       pass('21. Real development database data (miljor_db) remained 100% untouched');
     } catch (e) { fail('21. Real development database data is 100% untouched', e); }
 

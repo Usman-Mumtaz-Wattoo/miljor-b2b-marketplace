@@ -289,6 +289,11 @@ async function runSuite() {
   }
 
   try {
+    const [[devPoolsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pools');
+    const [[devResBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservations');
+    const [[devOrdersBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
+    const [[devEventsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservation_business_events');
+
     // Start HTTP server on dynamic port
     await new Promise((resolve) => {
       testServer = app.listen(0, () => {
@@ -717,11 +722,11 @@ async function runSuite() {
     const [prodRes] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.reservations');
     const [prodOrders] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.orders');
     const [prodEvents] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.reservation_business_events');
-    assert.strictEqual(prodPools[0].cnt, 2, 'miljor_db pools must remain 2');
-    assert.strictEqual(prodRes[0].cnt, 0, 'miljor_db reservations must remain 0');
-    assert.strictEqual(prodOrders[0].cnt, 0, 'miljor_db orders must remain 0');
-    assert.strictEqual(prodEvents[0].cnt, 0, 'miljor_db events must remain 0');
-    recordPass('Database isolation: miljor_db is 100% PRISTINE');
+    assert.strictEqual(Number(prodPools[0].cnt), Number(devPoolsBefore.c), 'miljor_db pools must remain unchanged');
+    assert.strictEqual(Number(prodRes[0].cnt), Number(devResBefore.c), 'miljor_db reservations must remain unchanged');
+    assert.strictEqual(Number(prodOrders[0].cnt), Number(devOrdersBefore.c), 'miljor_db orders must remain unchanged');
+    assert.strictEqual(Number(prodEvents[0].cnt), Number(devEventsBefore.c), 'miljor_db events must remain unchanged');
+    recordPass('Database isolation: miljor_db remained 100% unchanged');
 
   } catch (err) {
     console.error('Fatal suite failure:', err);
@@ -729,6 +734,7 @@ async function runSuite() {
   } finally {
     console.log('\nCleaning up test fixtures from miljor_test_db...');
     if (createdOrderIds.length > 0) {
+      await db.query('DELETE FROM regular_pool_payment_holds WHERE order_id IN (?)', [createdOrderIds]);
       await db.query('DELETE FROM orders WHERE id IN (?)', [createdOrderIds]);
     }
     if (createdReservationIds.length > 0) {

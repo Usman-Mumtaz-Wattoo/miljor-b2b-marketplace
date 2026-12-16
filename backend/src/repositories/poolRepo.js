@@ -299,13 +299,15 @@ class PoolRepository {
     const [rows] = await db.query(`
       SELECT
         p.*,
-        pr.title AS product_title, pr.category, pr.brand, pr.variety, pr.pack_size, pr.unit,
+        COALESCE(NULLIF(TRIM(ps.variant_title), ''), NULLIF(TRIM(ps.title), ''), pr.title) AS product_title,
+        pr.category, pr.brand, pr.variety, pr.pack_size, pr.unit,
         u.business_name AS supplier_name, u.area AS supplier_area,
         (p.target_qty - p.current_qty) AS remaining_qty,
         ROUND((p.current_qty / p.target_qty) * 100, 1) AS fill_percentage,
         CASE WHEN p.product_spec_id IS NULL OR p.supplier_listing_id IS NULL THEN 1 ELSE 0 END AS is_legacy,
         CASE WHEN p.product_spec_id IS NULL OR p.supplier_listing_id IS NULL THEN 'LEGACY_NOT_AVAILABLE_FOR_NEW_RESERVATIONS' ELSE 'ACTIVE_PURCHASABLE' END AS participation_status
       FROM pools p
+      LEFT JOIN product_specifications ps ON ps.id = p.product_spec_id
       JOIN products pr ON p.product_id = pr.id
       JOIN users u ON p.supplier_id = u.id
       ${where}
@@ -320,10 +322,12 @@ class PoolRepository {
     const [pools] = await executor.query(`
       SELECT
         p.*,
-        pr.title AS product_title, pr.category, pr.brand, pr.variety, pr.pack_size, pr.unit,
+        COALESCE(NULLIF(TRIM(ps.variant_title), ''), NULLIF(TRIM(ps.title), ''), pr.title) AS product_title,
+        pr.category, pr.brand, pr.variety, pr.pack_size, pr.unit,
         u.business_name AS supplier_name, u.area AS supplier_area,
         (p.target_qty - p.current_qty) AS remaining_qty
       FROM pools p
+      LEFT JOIN product_specifications ps ON ps.id = p.product_spec_id
       JOIN products pr ON p.product_id = pr.id
       JOIN users u ON p.supplier_id = u.id
       WHERE p.id = ?
@@ -357,11 +361,13 @@ class PoolRepository {
     const [rows] = await db.query(`
       SELECT
         p.*,
-        pr.title AS product_title, pr.category, pr.unit,
+        COALESCE(NULLIF(TRIM(ps.variant_title), ''), NULLIF(TRIM(ps.title), ''), pr.title) AS product_title,
+        pr.category, pr.unit,
         (p.target_qty - p.current_qty) AS remaining_qty,
         ROUND((p.current_qty / p.target_qty) * 100, 1) AS fill_percentage,
         (SELECT COUNT(*) FROM reservations r WHERE r.pool_id = p.id AND r.status NOT IN ('CANCELLED','EXPIRED')) AS reservation_count
       FROM pools p
+      LEFT JOIN product_specifications ps ON ps.id = p.product_spec_id
       JOIN products pr ON p.product_id = pr.id
       WHERE p.supplier_id = ?
       ORDER BY p.id DESC

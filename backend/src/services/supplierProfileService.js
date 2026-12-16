@@ -6,6 +6,7 @@
 const defaultDb = require('../config/db');
 const supplierProfileRepo = require('../repositories/supplierProfileRepository');
 const validationService = require('./supplierValidationService');
+const supplierReliabilityService = require('./supplierReliabilityService');
 
 class SupplierProfileService {
   /**
@@ -59,6 +60,11 @@ class SupplierProfileService {
     const latestRejectedChangeRequest = pendingChangeRequest
       ? null
       : await supplierProfileRepo.getLatestRejectedChangeRequest(supplierId);
+    const reliability = await supplierReliabilityService.getSupplierReliabilitySummary(
+      supplierId,
+      defaultDb,
+      { includeRecentEvents: true }
+    );
 
     return {
       supplier_id: profile.supplier_id,
@@ -93,6 +99,7 @@ class SupplierProfileService {
       created_at: profile.created_at,
       updated_at: profile.updated_at,
       onboarding,
+      reliability,
       pending_change_request: pendingChangeRequest,
       latest_rejected_change_request: latestRejectedChangeRequest
     };

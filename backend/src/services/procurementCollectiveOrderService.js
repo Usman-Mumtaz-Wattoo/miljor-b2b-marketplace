@@ -7,6 +7,8 @@ const db = require('../config/db');
 const exact = require('./exactDecimal');
 const feeService = require('./feeService');
 const collectiveNotify = require('./collectiveNotificationHelper');
+const unitConversionService = require('./unitConversionService');
+const inventoryAllocationService = require('./inventoryAllocationService');
 
 const fail = (code, message, statusCode = 400) => Object.assign(new Error(message), { code, statusCode });
 const posInt = (v, label = 'ID') => {
@@ -163,17 +165,25 @@ class ProcurementCollectiveOrderService {
         }
         const lid = Number(line.supplier_listing_id);
         const cur = byListing.get(lid);
+        const entry = {
+          qty: exact.toCanonical(line.aggregate_quantity, 4),
+          unit: line.purchasing_unit
+        };
         byListing.set(lid, {
-          qty: exact.exactDecimalSum([cur?.qty || '0.0000', line.aggregate_quantity], 4),
-          unit: String(line.purchasing_unit).toLowerCase(),
+          entries: cur ? cur.entries.concat([entry]) : [entry],
           sku_id: Number(line.supplier_sku_id),
           spec_id: Number(line.product_spec_id)
         });
       }
+      const listingMeta = new Map();
       for (const [listingId, req] of [...byListing.entries()].sort((a, b) => a[0] - b[0])) {
         const [lRows] = await conn.query(
-          `SELECT id, supplier_id, status, currency, available_stock, buyer_min_qty, supplier_sku_id, product_spec_id
-           FROM supplier_listings WHERE id = ? FOR UPDATE`,
+          `SELECT sl.id, sl.supplier_id, sl.status, sl.currency, sl.available_stock,
+                  sl.pricing_unit, sl.buyer_min_qty, sl.supplier_sku_id, sl.product_spec_id,
+                  sk.purchasing_unit, sk.pack_size, sk.pack_unit
+           FROM supplier_listings sl
+           LEFT JOIN supplier_skus sk ON sk.id = sl.supplier_sku_id AND sk.supplier_id = sl.supplier_id
+           WHERE sl.id = ? FOR UPDATE`,
           [listingId]
         );
         const listing = lRows[0];
@@ -181,17 +191,39 @@ class ProcurementCollectiveOrderService {
             Number(listing.supplier_sku_id) !== req.sku_id || Number(listing.product_spec_id) !== req.spec_id) {
           throw fail('GROUP_LISTING_CHANGED', 'Supplier listing or SKU changed before order conversion.', 409);
         }
-        if (!exact.exactDecimalGte(req.qty, listing.buyer_min_qty, 4)) {
+        const spec = {
+          supplier_sku_id: listing.supplier_sku_id,
+          pack_size: listing.pack_size,
+          pack_unit: listing.pack_unit,
+          purchasing_unit: listing.purchasing_unit
+        };
+        let canonicalReqQty = '0.0000';
+        let canonicalListingUnit = null;
+        for (const entry of req.entries) {
+          const normalized = inventoryAllocationService.normalizeAllocationQuantityToListingUnit({
+            quantity: entry.qty,
+            sourceUnit: entry.unit,
+            listing,
+            spec
+          });
+          canonicalListingUnit = normalized.unit;
+          canonicalReqQty = exact.exactDecimalSum([canonicalReqQty, normalized.allocatedQty], 4);
+        }
+        listingMeta.set(listingId, { listing, spec, unit: canonicalListingUnit });
+        if (!exact.exactDecimalGte(canonicalReqQty, listing.buyer_min_qty, 4)) {
           throw fail('BELOW_SUPPLIER_MOQ', 'Aggregate quantity below supplier listing minimum.', 409);
         }
         const [allocs] = await conn.query(
-          `SELECT allocated_qty AS qty
+          `SELECT unit, allocated_qty AS qty
            FROM supplier_inventory_allocations
            WHERE supplier_listing_id = ? AND status IN ('PENDING', 'COMMITTED') FOR UPDATE`,
           [listingId]
         );
+        if (allocs.some((a) => unitConversionService.normalizeUnit(a.unit) !== canonicalListingUnit)) {
+          throw fail('ALLOCATION_UNIT_MISMATCH', 'Existing inventory allocations use incompatible units; reconcile inventory before creating group orders.', 409);
+        }
         const totalDemand = exact.exactDecimalSum(
-          allocs.map((a) => a.qty).concat([req.qty]),
+          allocs.map((a) => a.qty).concat([canonicalReqQty]),
           4
         );
         if (!exact.exactDecimalGte(listing.available_stock, totalDemand, 4)) {
@@ -258,14 +290,24 @@ class ProcurementCollectiveOrderService {
           ]
         );
 
-        // Per-order PENDING stock allocation
+        // Per-order PENDING stock allocation (normalized to listing's canonical commercial unit)
         const byOrderListing = new Map();
         for (const item of buyerItems) {
           const lid = Number(item.supplier_listing_id);
+          const meta = listingMeta.get(lid);
+          if (!meta) {
+            throw fail('GROUP_LISTING_CHANGED', 'Participant item references an unvalidated supplier listing.', 409);
+          }
+          const normalizedItem = inventoryAllocationService.normalizeAllocationQuantityToListingUnit({
+            quantity: item.quantity,
+            sourceUnit: item.purchasing_unit,
+            listing: meta.listing,
+            spec: meta.spec
+          });
           const cur = byOrderListing.get(lid);
           byOrderListing.set(lid, {
-            qty: exact.exactDecimalSum([cur?.qty || '0.0000', item.quantity], 4),
-            unit: String(item.purchasing_unit || 'bag').toLowerCase()
+            qty: exact.exactDecimalSum([cur?.qty || '0.0000', normalizedItem.allocatedQty], 4),
+            unit: normalizedItem.unit
           });
         }
         for (const [listingId, alloc] of byOrderListing) {

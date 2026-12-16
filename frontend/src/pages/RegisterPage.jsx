@@ -9,8 +9,7 @@ import { activateRegisterExactPreview } from '../components/auth/registerExactPr
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useAuthAppearance } from '../context/AuthAppearanceContext';
-import { AuthAppearanceControl } from '../components/auth/AuthAppearanceControl';
-import { AuthHeroPanel } from '../components/auth/AuthHeroPanel';
+import { AuthPageShell } from '../components/auth/AuthPageShell';
 import { GoogleAuthButton, GoogleLogo } from '../components/auth/GoogleAuthButton';
 import { PasswordField } from '../components/auth/PasswordField';
 import { PasswordStrengthIndicator } from '../components/auth/PasswordStrengthIndicator';
@@ -50,6 +49,7 @@ export const RegisterPage = () => {
   });
 
   const [error, setError] = useState(null);
+  const [fieldErrors, setFieldErrors] = useState({ society_area: '', address: '' });
   const [loading, setLoading] = useState(false);
   const [googleLoading, setGoogleLoading] = useState(false);
 
@@ -73,6 +73,9 @@ export const RegisterPage = () => {
       const digitsOnly = value.replace(/\D/g, '').slice(0, 11);
       setFormData((prev) => ({ ...prev, phone: digitsOnly }));
       return;
+    }
+    if (name === 'society_area' || name === 'address') {
+      setFieldErrors((prev) => ({ ...prev, [name]: '' }));
     }
     setFormData((prev) => ({ ...prev, [name]: value }));
   };
@@ -139,12 +142,17 @@ export const RegisterPage = () => {
         return;
       }
     } else if (role === 'SUPPLIER') {
-      // For SUPPLIER: Base facility warehouse address is required
-      if (!hasAddress) {
-        setError('Please enter your complete mill, processing facility, or warehouse address in Lahore.');
+      // For SUPPLIER: Both society/area and complete facility address are required (matches backend validation)
+      if (!hasSociety || !hasAddress) {
+        setFieldErrors({
+          society_area: !hasSociety ? 'Business area in Lahore is required.' : '',
+          address: !hasAddress ? 'Complete mill, processing facility, or warehouse address in Lahore is required.' : '',
+        });
+        setError('Please enter your business area and complete facility or warehouse address in Lahore.');
         return;
       }
     }
+    setFieldErrors({ society_area: '', address: '' });
 
     // 4. Password Invariant Validation
     if (!isPasswordValid) {
@@ -152,17 +160,18 @@ export const RegisterPage = () => {
       return;
     }
 
-    if (formData.confirm_password && !isPasswordMatch) {
-      setError('Password confirmation does not match.');
+    if (!formData.confirm_password || !isPasswordMatch) {
+      setError('Please confirm your password and ensure both passwords match.');
       return;
     }
 
     setLoading(true);
     try {
+      const normalizedEmail = formData.email.trim().toLowerCase();
       const payload = {
         business_name: formData.business_name.trim(),
         full_name: formData.full_name.trim(),
-        email: formData.email.trim(),
+        email: normalizedEmail,
         phone: formData.phone ? cleanPhone : undefined,
         password: formData.password,
         role,
@@ -175,24 +184,21 @@ export const RegisterPage = () => {
       if (hasSociety && hasAddress) {
         payload.society_area = formData.society_area.trim();
         payload.address = formData.address.trim();
-      } else if (role === 'SUPPLIER' && hasAddress) {
-        if (hasSociety) payload.society_area = formData.society_area.trim();
-        payload.address = formData.address.trim();
       }
 
       const res = await register(payload);
 
       if (res.requires_verification) {
-        toast.success('Account created. Please check your email for the verification code.');
-        navigate('/verify-email', { state: { email: formData.email } });
+        toast.success('Account created. Please verify your email with the 6-digit code sent to your inbox.');
+        navigate('/verify-email', { state: { email: normalizedEmail }, replace: true });
       } else {
         toast.success(
           `Account registered successfully as ${role === 'SUPPLIER' ? 'Supplier' : 'Buyer'}. Welcome to MilJor.`
         );
         if (role === 'SUPPLIER') {
-          navigate('/profile');
+          navigate('/supplier/dashboard', { replace: true });
         } else {
-          navigate('/pools');
+          navigate('/pools', { replace: true });
         }
       }
     } catch (err) {
@@ -268,7 +274,7 @@ export const RegisterPage = () => {
           ? 'Google Supplier account created. Verification remains pending until admin approval.'
           : 'Google Buyer account created. Welcome to MilJor.'
       );
-      navigate(role === 'SUPPLIER' ? '/profile' : '/pools', { replace: true });
+      navigate(role === 'SUPPLIER' ? '/supplier/dashboard' : '/pools', { replace: true });
     } catch (err) {
       const msg = err.response?.data?.error?.message || err.message || 'Google registration failed';
       setError(msg);
@@ -396,7 +402,7 @@ export const RegisterPage = () => {
       )}
 
       {/* Registration Form Fields */}
-      <form key={role} onSubmit={handleSubmit} className="flex flex-col gap-2 miljor-auth-stagger">
+      <form key={role} onSubmit={handleSubmit} noValidate className="flex flex-col gap-2 miljor-auth-stagger">
         {/* Row 1: Business Name & Authorized Contact */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <Input
@@ -519,6 +525,8 @@ export const RegisterPage = () => {
                 value={formData.society_area}
                 onChange={handleChange}
                 icon={MapPin}
+                error={fieldErrors.society_area}
+                required
               />
 
               <Input
@@ -529,9 +537,13 @@ export const RegisterPage = () => {
                 value={formData.address}
                 onChange={handleChange}
                 icon={Building2}
+                error={fieldErrors.address}
                 required
               />
             </div>
+            <p className="text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+              Required for supplier verification: enter your business area and complete facility or warehouse address in Lahore.
+            </p>
           </div>
         )}
 
@@ -630,60 +642,17 @@ export const RegisterPage = () => {
   );
 
   return (
-    <div
-      className="min-h-[calc(100vh-4.5rem)] flex items-center justify-center py-2 px-3 sm:px-4 transition-colors duration-300 relative overflow-hidden"
-      style={{ background: 'var(--bg-auth)' }}
+    <AuthPageShell
+      pageType="register"
+      role={role}
+      preferences={preferences}
+      desktopMaxWidthClass="lg:max-w-[clamp(48rem,72vw,140rem)]"
+      singleMaxWidthClass="max-w-lg"
+      formMinHeightClass="lg:min-h-[420px]"
+      formPaddingClass="p-4 sm:p-5"
     >
-      {/* Preserved Appearance Customizer Control (Hidden from view to prevent clutter) */}
-      <div className="hidden" aria-hidden="true">
-        <AuthAppearanceControl />
-      </div>
-
-      {/* ORIGINAL LAYOUT MODE (Reversible single-card presentation) */}
-      {preferences.layoutStyle === 'original' ? (
-        <div
-          className="w-full max-w-lg p-5 sm:p-6 rounded-3xl auth-box-enhanced miljor-fade-up relative z-10 shadow-xl my-auto border"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-          }}
-        >
-          {renderForm()}
-        </div>
-      ) : (
-        /* ENHANCED SPLIT LUXURY LAYOUT (Dedicated Registration Experience) */
-        <div
-          className={`w-full ${
-            preferences.showBrandPanel ? 'max-w-5xl' : 'max-w-xl'
-          } rounded-3xl auth-box-enhanced miljor-fade-up shadow-2xl relative z-10 overflow-hidden transition-all duration-300 my-auto`}
-        >
-          <div className={`grid ${preferences.showBrandPanel ? 'grid-cols-1 lg:grid-cols-12' : 'grid-cols-1'}`}>
-            {/* Left Dedicated Create Account Hero Panel */}
-            {preferences.showBrandPanel && (
-              <AuthHeroPanel
-                pageType="register"
-                role={role}
-                showBackgroundImage={preferences.showBackgroundImage}
-                className="lg:col-span-5 min-h-[240px] lg:min-h-[420px]"
-              />
-            )}
-
-            {/* Right Registration Form Panel */}
-            <div
-              className={`${
-                preferences.showBrandPanel ? 'lg:col-span-7' : 'col-span-1'
-              } p-4 sm:p-5 flex flex-col justify-center min-h-[420px]`}
-              style={{
-                background: 'var(--bg-auth-form)',
-                boxShadow: 'var(--shadow-auth-form)',
-              }}
-            >
-              {renderForm()}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+      {renderForm()}
+    </AuthPageShell>
   );
 };
 

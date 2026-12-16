@@ -25,6 +25,7 @@ const crypto = require('crypto');
 const db = require('../config/db');
 const reservationEventService = require('./reservationEventService');
 const supplierEligibilityPolicy = require('./supplierEligibilityPolicy');
+const inventoryAllocationService = require('./inventoryAllocationService');
 
 const ALLOWED_SUPPLIER_TRANSITIONS = {
   'AWAITING_SUPPLIER_ACKNOWLEDGEMENT': ['PREPARING'],
@@ -976,6 +977,10 @@ class FulfillmentService {
          WHERE id = ?`,
         [orderId]
       );
+
+      // Phase R8-A: Transition COMMITTED ORDER_DIRECT inventory allocation to FULFILLED
+      // atomically inside the fulfillment confirmation transaction.
+      await inventoryAllocationService.fulfillOrderDirectAllocations(connection, orderId);
 
       // Record milestone event
       const eventCode = this._generateEventCode(orderId, 'BUYER_CONFIRMED', trimmedKey);

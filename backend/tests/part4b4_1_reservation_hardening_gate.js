@@ -16,6 +16,7 @@ require('dotenv').config({ path: path.join(__dirname, '../.env') });
 
 const db = require('../src/config/db');
 const app = require('../server');
+const { ReservationDepositService } = require('../src/services/reservationDepositService');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'miljor_dev_jwt_secret_key_2026';
 
@@ -86,10 +87,50 @@ async function runPart4B41ReservationHardeningGate() {
   const buyer2Token = generateToken(6, 'BUYER', 'UNVERIFIED'); // Bilal Ahmed
   const buyer3Token = generateToken(7, 'BUYER', 'UNVERIFIED'); // Usman Tariq
 
+  // Snapshot pre-existing pools 1 & 2 before suite execution (Test 16)
+  const [poolsBeforeFull] = await db.query('SELECT * FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+
   // Track created fixtures for thorough cleanup
   const createdPoolIds = [];
   const createdReservationIds = [];
   const createdIdempotencyKeys = [];
+
+  async function verifyTestDeposit(reservationId, buyerId, depositAmount) {
+    const trackerToken = `track_p4b41_${reservationId}_${Date.now().toString(36)}`;
+    let mockPaid = false;
+    const mockClient = {
+      createV3Session: async () => ({
+        trackerToken,
+        rawResponse: { state: 'TRACKER_STARTED' }
+      }),
+      createPassportToken: async () => 'tbt_p4b41_test_token',
+      fetchTracker: async (token) => ({
+        data: {
+          token,
+          state: mockPaid ? 'PAID' : 'TRACKER_STARTED',
+          amount: Number(depositAmount),
+          transaction: mockPaid ? { amount: Number(depositAmount), currency: 'PKR', tracker: token } : null
+        }
+      })
+    };
+
+    await ReservationDepositService.initiateDepositCheckout({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      idempotencyKey: `P4B41-DEP-${reservationId}-${Date.now()}`,
+      mockClient
+    });
+
+    mockPaid = true;
+    const paidCheck = await ReservationDepositService.reconcileDepositPayment({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      mockClient
+    });
+    assert.strictEqual(paidCheck.verified, true, 'Test deposit reconciliation must succeed');
+    assert.strictEqual(paidCheck.status, 'RESERVED', 'Verified deposit must transition reservation to RESERVED');
+    return paidCheck;
+  }
 
   // Temporarily set ample available_stock for listing 1 to avoid ATP exhaustion across the 18 tests
   const [initStockRow] = await db.query('SELECT available_stock FROM supplier_listings WHERE id = 1');
@@ -282,6 +323,9 @@ async function runPart4B41ReservationHardeningGate() {
       assert.strictEqual(r2.status, 201);
       createdReservationIds.push(r2.body.data.reservation.id);
 
+      await verifyTestDeposit(r1.body.data.reservation.id, 5, Number(r1.body.data.reservation.deposit_amount));
+      await verifyTestDeposit(r2.body.data.reservation.id, 6, Number(r2.body.data.reservation.deposit_amount));
+
       const [poolCheck] = await db.query('SELECT current_qty FROM pools WHERE id = ?', [lockPool.poolId]);
       const [sumCheck] = await db.query("SELECT SUM(quantity) as total FROM reservations WHERE pool_id = ? AND status IN ('RESERVED', 'CONFIRMED', 'PAID')", [lockPool.poolId]);
       assert.strictEqual(Number(poolCheck[0].current_qty), 25);
@@ -338,7 +382,13 @@ async function runPart4B41ReservationHardeningGate() {
       const lockedResId = lockedRes.insertId;
       createdReservationIds.push(lockedResId);
 
-      // Now Buyer 2 adds 15 bags, which pushes aggregate from 15 to 30 (crossing into Tier 2 @ 4800!)
+      // Verify deposit for resEstimatedId so it is active RESERVED before Tier 2 push
+      const [estRows] = await db.query('SELECT deposit_amount, status FROM reservations WHERE id = ?', [resEstimatedId]);
+      if (estRows[0]?.status === 'PENDING_DEPOSIT') {
+        await verifyTestDeposit(resEstimatedId, 5, Number(estRows[0].deposit_amount));
+      }
+
+      // Now Buyer 2 adds 15 bags and verifies deposit, pushing aggregate to 30 (crossing into Tier 2 @ 4800!)
       const rPush = await api('/api/v1/reservations', {
         method: 'POST',
         headers: { Authorization: `Bearer ${buyer2Token}` },
@@ -346,6 +396,7 @@ async function runPart4B41ReservationHardeningGate() {
       });
       assert.strictEqual(rPush.status, 201);
       createdReservationIds.push(rPush.body.data.reservation.id);
+      await verifyTestDeposit(rPush.body.data.reservation.id, 6, Number(rPush.body.data.reservation.deposit_amount));
 
       // Check estimated reservation: should be retroactively repriced to 4800
       const [resEstimatedAfter] = await db.query('SELECT unit_price FROM reservations WHERE id = ?', [resEstimatedId]);
@@ -479,7 +530,7 @@ async function runPart4B41ReservationHardeningGate() {
 
       // Check DB level: total active reservations for buyer 1 in this pool remains exactly 1
       const [activeRows] = await db.query(
-        "SELECT COUNT(*) as cnt FROM reservations WHERE pool_id = ? AND buyer_id = 5 AND status IN ('RESERVED', 'CONFIRMED', 'PAID')",
+        "SELECT COUNT(*) as cnt FROM reservations WHERE pool_id = ? AND buyer_id = 5 AND status IN ('PENDING_DEPOSIT', 'RESERVED', 'CONFIRMED', 'PAID')",
         [singleResPool.poolId]
       );
       assert.strictEqual(Number(activeRows[0].cnt), 1);
@@ -670,13 +721,37 @@ async function runPart4B41ReservationHardeningGate() {
     // Test 16: Historical pool compatibility
     // =========================================================================
     try {
-      const [histPools] = await db.query('SELECT id, pool_code, status, product_spec_id, supplier_listing_id FROM pools WHERE id IN (1, 2)');
-      assert.strictEqual(histPools.length, 2);
-      for (const p of histPools) {
-        assert.strictEqual(p.product_spec_id, null);
-        assert.strictEqual(p.supplier_listing_id, null);
+      const [histPoolsNow] = await db.query('SELECT * FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+      assert.strictEqual(histPoolsNow.length, poolsBeforeFull.length);
+      assert.deepStrictEqual(histPoolsNow, poolsBeforeFull, 'Existing pools 1 & 2 must remain completely unchanged');
+
+      const [supRows] = await db.query("SELECT id FROM users WHERE role = 'SUPPLIER' ORDER BY id ASC LIMIT 1");
+      const [prodRows] = await db.query('SELECT id FROM products ORDER BY id ASC LIMIT 1');
+      assert.ok(supRows.length > 0 && prodRows.length > 0, 'Valid supplier and product must exist for historical fixture');
+      const histCode = `P4B41H-${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 4)}`;
+      let histPoolId = null;
+
+      try {
+        const [insHist] = await db.query(
+          `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, supplier_listing_id, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+           VALUES (?, ?, ?, NULL, NULL, 100, 10, 1, 1000.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+          [histCode, supRows[0].id, prodRows[0].id]
+        );
+        histPoolId = insHist.insertId;
+
+        const [histRows] = await db.query('SELECT id, pool_code, product_id, product_spec_id, supplier_listing_id FROM pools WHERE id = ?', [histPoolId]);
+        assert.strictEqual(histRows.length, 1);
+        assert.strictEqual(histRows[0].pool_code, histCode);
+        assert.strictEqual(Number(histRows[0].product_id), Number(prodRows[0].id));
+        assert.strictEqual(histRows[0].product_spec_id, null);
+        assert.strictEqual(histRows[0].supplier_listing_id, null);
+      } finally {
+        if (histPoolId) {
+          await db.query('DELETE FROM pools WHERE id = ? AND pool_code = ?', [histPoolId, histCode]);
+        }
       }
-      pass('16. Historical pools 1 & 2 remain untouched, compatible, and uncorrupted');
+
+      pass('16. Existing pools 1 & 2 remained unmutated and disposable historical pool NULL spec/listing compatibility verified');
     } catch (e) { fail('16. Historical pool compatibility', e); }
 
     // =========================================================================
@@ -686,8 +761,11 @@ async function runPart4B41ReservationHardeningGate() {
       const [testDbCheck] = await db.query('SELECT DATABASE() as db');
       assert.strictEqual(testDbCheck[0].db, 'miljor_test_db');
 
-      // Cleanup fixtures
+      // Cleanup fixtures (FK-safe order including deposit payment records)
       if (createdReservationIds.length > 0) {
+        await db.query('DELETE FROM payment_attempts WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
+        await db.query('DELETE FROM payments WHERE reservation_id IN (?)', [createdReservationIds]);
+        await db.query('DELETE FROM reservation_events WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
         await db.query('DELETE FROM reservations WHERE id IN (?)', [createdReservationIds]);
       }
       if (createdPoolIds.length > 0) {

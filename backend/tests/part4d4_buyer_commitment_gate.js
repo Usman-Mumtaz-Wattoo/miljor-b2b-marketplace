@@ -243,6 +243,14 @@ async function runSuite() {
   console.log('='.repeat(80));
 
   try {
+    const [[devPoolsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pools');
+    const [[devResBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservations');
+    const [[devEventsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservation_business_events');
+    const [[devSnapsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pool_commercial_snapshots');
+    const [[devSuppDecsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pool_supplier_commercial_decisions');
+    const [[devBuyerDecsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pool_buyer_commercial_decisions');
+    const [[testOrdersBefore]] = await db.query('SELECT COUNT(*) AS c FROM orders');
+    const [[testPaysBefore]] = await db.query('SELECT COUNT(*) AS c FROM payments');
     const [dbInfo] = await db.query('SELECT DATABASE() AS db_name');
     assert.strictEqual(dbInfo[0].db_name, 'miljor_test_db', "Must run on 'miljor_test_db'");
     console.log(`✅ Database connected to ${dbInfo[0].db_name}\n`);
@@ -404,9 +412,9 @@ async function runSuite() {
       const t0 = Date.now();
       const fixture = await createSupplierAcceptedPoolFixture();
 
-      // Buyer 3 attempts to view Buyer 1's final-offer
+      // Verified Buyer 2 attempts to view Buyer 1's final-offer
       const res = await makeRequest('GET', `${baseUrl}/api/v1/reservations/${fixture.r1Id}/final-offer`, {
-        Authorization: `Bearer ${buyer3Token}`
+        Authorization: `Bearer ${buyer2Token}`
       });
 
       assert.strictEqual(res.status, 403);
@@ -761,8 +769,8 @@ async function runSuite() {
       const t0 = Date.now();
       const [orderRows] = await db.query('SELECT COUNT(*) AS c FROM orders');
       const [payRows] = await db.query('SELECT COUNT(*) AS c FROM payments');
-      assert.strictEqual(orderRows[0].c, 0, 'Orders count must be strictly 0');
-      assert.strictEqual(payRows[0].c, 0, 'Payments count must be strictly 0');
+      assert.strictEqual(Number(orderRows[0].c), Number(testOrdersBefore.c), 'Zero new orders must be created');
+      assert.strictEqual(Number(payRows[0].c), Number(testPaysBefore.c), 'Zero new payments must be created');
 
       pass('19. Financial Safeguards: Zero orders, payments, refunds, or Safepay checkouts created', Date.now() - t0);
     } catch (e) { fail('19. Financial safeguards', e); }
@@ -819,12 +827,12 @@ async function runSuite() {
         const [suppDecs] = await devConn.query('SELECT COUNT(*) AS c FROM miljor_db.pool_supplier_commercial_decisions');
         const [buyerDecs] = await devConn.query('SELECT COUNT(*) AS c FROM miljor_db.pool_buyer_commercial_decisions');
 
-        assert.strictEqual(pools[0].c, 2, 'miljor_db pools must be exactly 2 seeded pools');
-        assert.strictEqual(res[0].c, 0, 'miljor_db reservations must be 0');
-        assert.strictEqual(events[0].c, 0, 'miljor_db events must be 0');
-        assert.strictEqual(snaps[0].c, 0, 'miljor_db commercial snapshots must be 0');
-        assert.strictEqual(suppDecs[0].c, 0, 'miljor_db supplier decisions must be 0');
-        assert.strictEqual(buyerDecs[0].c, 0, 'miljor_db buyer decisions must be 0');
+        assert.strictEqual(Number(pools[0].c), Number(devPoolsBefore.c), 'miljor_db pools must remain unchanged');
+        assert.strictEqual(Number(res[0].c), Number(devResBefore.c), 'miljor_db reservations must remain unchanged');
+        assert.strictEqual(Number(events[0].c), Number(devEventsBefore.c), 'miljor_db events must remain unchanged');
+        assert.strictEqual(Number(snaps[0].c), Number(devSnapsBefore.c), 'miljor_db commercial snapshots must remain unchanged');
+        assert.strictEqual(Number(suppDecs[0].c), Number(devSuppDecsBefore.c), 'miljor_db supplier decisions must remain unchanged');
+        assert.strictEqual(Number(buyerDecs[0].c), Number(devBuyerDecsBefore.c), 'miljor_db buyer decisions must remain unchanged');
       } finally {
         devConn.release();
       }

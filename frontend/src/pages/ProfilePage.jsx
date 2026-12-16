@@ -36,8 +36,9 @@ export const ProfilePage = () => {
   const [newClusterId, setNewClusterId] = useState('');
   const [savingCluster, setSavingCluster] = useState(false);
 
+  const ADMIN_ROLES = ['ADMIN', 'SUPER_ADMIN', 'VERIFICATION_ADMIN', 'OPERATIONS_ADMIN', 'FINANCE_ADMIN', 'SUPPORT_ADMIN'];
   const isSupplier = user?.role === 'SUPPLIER';
-  const isAdmin = user?.role === 'ADMIN' || user?.role === 'SUPER_ADMIN';
+  const isAdmin = ADMIN_ROLES.includes(user?.role);
   const isBuyer = !isSupplier && !isAdmin;
 
   useEffect(() => {
@@ -118,7 +119,7 @@ export const ProfilePage = () => {
 
   return (
     <AppShell title={isAdmin ? 'Admin Account Profile' : isSupplier ? 'Supplier Business Portal' : 'Buyer Account Profile'}>
-      <div className="miljor-fade-up p-4 sm:p-6 lg:p-8 max-w-4xl mx-auto space-y-6">
+      <div className="miljor-fade-up p-4 sm:p-6 lg:p-8 w-full max-w-full mx-auto space-y-6">
         {/* Profile Header Banner */}
         <div
           className="p-6 sm:p-7 rounded-3xl border relative overflow-hidden"
@@ -186,7 +187,7 @@ export const ProfilePage = () => {
             }}
           >
             <h3 className="miljor-section-kicker font-sans font-bold text-[11px] uppercase tracking-wider">
-              Account &amp; Contact
+              Account
             </h3>
             <div className="space-y-2.5 text-xs">
               <div className="flex items-center gap-3.5 p-2.5 rounded-2xl border" style={{ backgroundColor: 'var(--bg-card)', borderColor: 'var(--border-subtle)' }}>
@@ -227,7 +228,7 @@ export const ProfilePage = () => {
                 <div>
                   <span className="text-[11px] font-medium block" style={{ color: 'var(--text-secondary)' }}>Account Category</span>
                   <span className="font-semibold" style={{ color: 'var(--text-primary)' }}>
-                    {isAdmin ? 'Marketplace Administrator' : isSupplier ? 'Wholesale Commodity Supplier' : 'Restaurant / Commercial Kitchen'}
+                    {isAdmin ? 'Marketplace Administrator' : isSupplier ? 'Wholesale Commodity Supplier' : 'Buyer'}
                   </span>
                 </div>
               </div>
@@ -244,7 +245,7 @@ export const ProfilePage = () => {
           >
             <div className="flex items-center justify-between">
               <h3 className="miljor-section-kicker font-sans font-bold text-[11px] uppercase tracking-wider">
-                {isAdmin ? 'Governance & Operations' : isSupplier ? 'Primary Facility Hub' : 'Primary Operations Hub'}
+                {isAdmin ? 'Governance' : isSupplier ? 'Primary Facility Hub' : 'Primary Operations Hub'}
               </h3>
               {isBuyer && (
                 <button
@@ -514,7 +515,7 @@ export const ProfilePage = () => {
                 </div>
                 <div>
                   <span className="font-semibold text-xs block" style={{ color: 'var(--text-primary)' }}>
-                    View Orders & Reservations
+                    Orders
                   </span>
                   <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                     Track batch milestones and delivery fulfillment

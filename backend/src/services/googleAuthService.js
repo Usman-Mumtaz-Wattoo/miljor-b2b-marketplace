@@ -206,7 +206,7 @@ class GoogleAuthService {
       const [insertResult] = await db.query(
         `INSERT INTO users
           (full_name, email, google_id, role, business_type, city, verification_status, is_verified, buyer_trust_status)
-         VALUES (?, ?, ?, 'BUYER', 'General', 'Lahore', 'EMAIL_VERIFIED', 0, 'CONTACT_VERIFIED')`,
+         VALUES (?, ?, ?, 'BUYER', 'General', 'Lahore', 'EMAIL_VERIFIED', 1, 'CONTACT_VERIFIED')`,
         [verified.name || 'Google Buyer', email, googleSub]
       );
       newUserId = insertResult.insertId;

@@ -534,8 +534,18 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
       toast.error('Please choose a product type and enter the variety.');
       return;
     }
-    if (!wizardSkuForm.packaging_type.trim() || !wizardSkuForm.pack_size || !wizardSkuForm.purchasing_unit.trim()) {
-      toast.error('Please complete the pack size and packaging details.');
+    const rawPackSize = String(wizardSkuForm.pack_size ?? '').trim();
+    const numericPackSize = Number(rawPackSize);
+    if (!wizardSkuForm.packaging_type.trim() || !rawPackSize || !Number.isFinite(numericPackSize) || numericPackSize <= 0 || !wizardSkuForm.purchasing_unit.trim()) {
+      toast.error('Please complete the pack size (greater than 0) and packaging details.');
+      return;
+    }
+    if (wizardSkuForm.packaging_type.trim().length > 50) {
+      toast.error('Packaging type must be 50 characters or fewer.');
+      return;
+    }
+    if (wizardSkuForm.storage_requirements.trim().length > 150) {
+      toast.error('Storage requirements must be 150 characters or fewer.');
       return;
     }
     try {
@@ -639,6 +649,14 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
 
   const handleSaveSupplierSku = async (e) => {
     e.preventDefault();
+    if (String(skuForm.packaging_type || '').trim().length > 50) {
+      toast.error('Packaging type must be 50 characters or fewer.');
+      return;
+    }
+    if (String(skuForm.storage_requirements || '').trim().length > 150) {
+      toast.error('Storage requirements must be 150 characters or fewer.');
+      return;
+    }
     try {
       setSkuSubmitting(true);
       const payload = {
@@ -1166,8 +1184,8 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
 
   if (loading) {
     return (
-      <AppShell title="Supplier Catalog & Offers">
-        <div className="max-w-6xl mx-auto space-y-6">
+      <AppShell title="Catalog">
+        <div className="w-full max-w-full mx-auto space-y-6">
           <Skeleton className="h-32 w-full rounded-2xl" />
           <Skeleton className="h-96 w-full rounded-2xl" />
         </div>
@@ -1182,7 +1200,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
   const pageHeading = initialSection === 'add'
     ? 'Add Product'
     : initialSection === 'offers'
-    ? 'Price & Offers'
+    ? 'Offers'
     : 'My Business Catalog';
 
   const pageSubtitle = initialSection === 'add'
@@ -1193,7 +1211,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
 
   return (
     <AppShell title={pageHeading}>
-      <div className="miljor-fade-up max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <div className="miljor-fade-up w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* Top Header Banner — Calm, Minimal Editorial Layout */}
         <Card className="p-5 sm:p-6 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -1258,6 +1276,9 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
               </div>
               <span className="font-semibold tabular-nums text-[var(--text-primary)]">
                 {activeFamiliesCount} / {maxAllowedFamilies}
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)]">
+                (distinct families — multiple pack sizes in one family use 1 slot)
               </span>
             </div>
 
@@ -1357,7 +1378,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
             {wizardStep <= 4 && (
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 {[
-                  { num: 1, label: 'Category & Family' },
+                  { num: 1, label: 'Category' },
                   { num: 2, label: 'Product Details' },
                   { num: 3, label: 'Pack Size' },
                   { num: 4, label: 'Review' }
@@ -1564,6 +1585,12 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
               const allowedUnits = Array.isArray(chosenFamily?.allowed_pack_units) && chosenFamily.allowed_pack_units.length > 0
                 ? chosenFamily.allowed_pack_units
                 : ['kg', 'g', 'L', 'mL'];
+              const rawPackSize = String(wizardSkuForm.pack_size ?? '').trim();
+              const numericPackSize = Number(rawPackSize);
+              const isPackSizeValid = rawPackSize !== '' && Number.isFinite(numericPackSize) && numericPackSize > 0;
+              const packSizeError = rawPackSize !== '' && !isPackSizeValid
+                ? 'Enter a valid pack size greater than 0.'
+                : '';
               return (
                 <div className="space-y-4">
                   <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
@@ -1614,6 +1641,11 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                       className="w-full px-3 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"
                     />
                   </div>
+                  {packSizeError && (
+                    <p role="alert" className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                      {packSizeError}
+                    </p>
+                  )}
 
                   <div className="flex items-center justify-between gap-2 pt-3 border-t border-[var(--border-subtle)]">
                     <Button type="button" variant="outline" size="sm" className="rounded-xl" onClick={() => setWizardStep(2)}>
@@ -1623,7 +1655,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                       type="button"
                       size="sm"
                       className="rounded-xl"
-                      disabled={!wizardSkuForm.packaging_type.trim() || !wizardSkuForm.pack_size || !wizardSkuForm.purchasing_unit.trim()}
+                      disabled={!wizardSkuForm.packaging_type.trim() || !isPackSizeValid || !wizardSkuForm.purchasing_unit.trim()}
                       onClick={() => setWizardStep(4)}
                     >
                       Next: Review
@@ -1653,7 +1685,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                         {wizardSubmitting ? 'Saving...' : 'Save as Draft'}
                       </Button>
                       <Button type="button" size="sm" className="rounded-xl" disabled={wizardSubmitting} onClick={() => handleWizardSubmit(true)}>
-                        {wizardSubmitting ? 'Publishing...' : 'Publish & Lock Pack'}
+                        {wizardSubmitting ? 'Publishing...' : 'Publish'}
                       </Button>
                     </div>
                   </div>
@@ -2072,7 +2104,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                                                 Edit Pack
                                               </Button>
                                               <Button size="sm" icon={Lock} className="whitespace-nowrap rounded-xl" onClick={() => setConfirmPublishSku(sku)}>
-                                                Publish &amp; Lock
+                                                Publish
                                               </Button>
                                               <Button
                                                 size="sm"
@@ -2087,7 +2119,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                                           )}
                                           {sku.status === 'PUBLISHED' && (
                                             <Button size="sm" icon={Tag} className="whitespace-nowrap" onClick={() => openCreateOfferModal(sku)}>
-                                              Manage Price &amp; Stock
+                                              Manage
                                             </Button>
                                           )}
                                           {sku.status !== 'ARCHIVED' && (
@@ -2204,7 +2236,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                             Restore as Paused
                           </Button>
                           <Button size="sm" className="rounded-xl" onClick={() => handleRestoreListing(l, 'ACTIVE')}>
-                            Restore &amp; Activate
+                            Restore
                           </Button>
                           <Button
                             size="sm"
@@ -2272,7 +2304,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                           className="rounded-xl text-xs whitespace-nowrap shrink-0"
                           onClick={() => openCreateOfferModal(sku)}
                         >
-                          Set Price &amp; Stock
+                          Pricing
                         </Button>
                       </div>
                     ))}
@@ -2375,7 +2407,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                             purchasing_unit: listing.purchasing_unit
                           })}
                         >
-                          Edit Price &amp; Stock
+                          Edit
                         </Button>
                       )}
                       <Button size="sm" variant="outline" disabled={priceHistoryLoading} onClick={() => handleViewPriceHistory(listing)}>
@@ -2476,7 +2508,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                         <div className="flex flex-wrap items-center gap-2">
                           <Button size="sm" variant="outline" className="rounded-xl" onClick={() => openEditRequestModal(reqItem)}>
                             <Edit3 className="w-3.5 h-3.5 mr-1" />
-                            Edit &amp; Resubmit
+                            Resubmit
                           </Button>
                           <Button
                             size="sm"
@@ -2871,7 +2903,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                   Keep as Draft
                 </Button>
                 <Button size="sm" onClick={handleConfirmPublishSku}>
-                  Confirm & Lock SKU
+                  Confirm
                 </Button>
               </div>
             </Card>
@@ -3173,7 +3205,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                   Keep as Draft
                 </Button>
                 <Button size="sm" onClick={handleConfirmPublishPool}>
-                  Publish & Lock Terms
+                  Publish
                 </Button>
               </div>
             </Card>
@@ -3229,7 +3261,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                     Moderated Catalog Governance
                   </span>
                   <h3 className="text-base font-bold text-[var(--text-primary)]">
-                    {editingRequestId ? 'Edit & Resubmit Catalog Request' : 'Request Missing Product Family'}
+                    {editingRequestId ? 'Resubmit' : 'Request Missing Product Family'}
                   </h3>
                 </div>
                 <button type="button" onClick={() => setRequestModalOpen(false)} className="p-1 text-[var(--text-muted)]">
@@ -3607,6 +3639,12 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                 const allowedUnits = Array.isArray(chosenFamily?.allowed_pack_units) && chosenFamily.allowed_pack_units.length > 0
                   ? chosenFamily.allowed_pack_units
                   : ['kg', 'g', 'L', 'mL'];
+                const rawPackSize = String(wizardSkuForm.pack_size ?? '').trim();
+                const numericPackSize = Number(rawPackSize);
+                const isPackSizeValid = rawPackSize !== '' && Number.isFinite(numericPackSize) && numericPackSize > 0;
+                const packSizeError = rawPackSize !== '' && !isPackSizeValid
+                  ? 'Enter a valid pack size greater than 0.'
+                  : '';
                 return (
                   <div className="space-y-3.5">
                     <div>
@@ -3657,6 +3695,11 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                         />
                       </div>
                     </div>
+                    {packSizeError && (
+                      <p role="alert" className="text-[11px] font-medium text-red-600 dark:text-red-400">
+                        {packSizeError}
+                      </p>
+                    )}
 
                     <div className="flex items-center justify-between gap-2 pt-2 border-t border-[var(--border-subtle)]">
                       <Button type="button" variant="outline" size="sm" onClick={() => setWizardStep(2)}>
@@ -3665,7 +3708,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                       <Button
                         type="button"
                         size="sm"
-                        disabled={!wizardSkuForm.packaging_type.trim() || !wizardSkuForm.pack_size || !wizardSkuForm.purchasing_unit.trim()}
+                        disabled={!wizardSkuForm.packaging_type.trim() || !isPackSizeValid || !wizardSkuForm.purchasing_unit.trim()}
                         onClick={() => setWizardStep(4)}
                       >
                         Next: Review
@@ -3699,7 +3742,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                           {wizardSubmitting ? 'Saving...' : 'Save as Draft'}
                         </Button>
                         <Button type="button" size="sm" disabled={wizardSubmitting} onClick={() => handleWizardSubmit(true)}>
-                          {wizardSubmitting ? 'Publishing...' : 'Publish & Lock Pack'}
+                          {wizardSubmitting ? 'Publishing...' : 'Publish'}
                         </Button>
                       </div>
                     </div>
@@ -3738,7 +3781,7 @@ export const SupplierCatalogPage = ({ initialSection = 'products' }) => {
                           if (created) openCreateOfferModal(created);
                         }}
                       >
-                        Add Price &amp; Stock Now
+                        Pricing
                       </Button>
                     )}
                   </div>

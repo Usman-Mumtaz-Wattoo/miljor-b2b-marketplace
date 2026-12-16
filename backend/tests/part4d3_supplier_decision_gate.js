@@ -215,6 +215,15 @@ async function runSuite() {
     assert.strictEqual(dbInfo[0].db_name, 'miljor_test_db', "Must run on 'miljor_test_db'");
     console.log(`✅ Database connected to ${dbInfo[0].db_name}\n`);
 
+    const [[devPoolsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pools');
+    const [[devResBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservations');
+    const [[devEventsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservation_business_events');
+    const [[devSnapsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pool_commercial_snapshots');
+    const [[devDecisionsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pool_supplier_commercial_decisions');
+    const [[testOrdersBefore]] = await db.query('SELECT COUNT(*) AS c FROM orders');
+    const [[testPaysBefore]] = await db.query('SELECT COUNT(*) AS c FROM payments');
+    const [[testLockedBefore]] = await db.query('SELECT COUNT(*) AS c FROM reservations WHERE locked_unit_price IS NOT NULL');
+
     testServer = http.createServer(app);
     await new Promise((resolve) => {
       testServer.listen(0, '127.0.0.1', () => {
@@ -727,9 +736,9 @@ async function runSuite() {
       const [payRows] = await db.query('SELECT COUNT(*) AS c FROM payments');
       const [lockedResRows] = await db.query('SELECT COUNT(*) AS c FROM reservations WHERE locked_unit_price IS NOT NULL');
 
-      assert.strictEqual(orderRows[0].c, 0, 'Orders count must be strictly 0');
-      assert.strictEqual(payRows[0].c, 0, 'Payments count must be strictly 0');
-      assert.strictEqual(lockedResRows[0].c, 0, 'Locked prices count must be strictly 0');
+      assert.strictEqual(Number(orderRows[0].c), Number(testOrdersBefore.c), 'Zero new orders must be created');
+      assert.strictEqual(Number(payRows[0].c), Number(testPaysBefore.c), 'Zero new payments must be created');
+      assert.strictEqual(Number(lockedResRows[0].c), Number(testLockedBefore.c), 'Zero new locked prices must be created');
 
       pass('18. Financial Safeguards: Zero orders, payments, refunds, or locked buyer prices created', Date.now() - t0);
     } catch (e) { fail('18. Financial Safeguards check', e); }
@@ -831,11 +840,11 @@ async function runSuite() {
         const [snaps] = await devConn.query('SELECT COUNT(*) AS c FROM miljor_db.pool_commercial_snapshots');
         const [decisions] = await devConn.query('SELECT COUNT(*) AS c FROM miljor_db.pool_supplier_commercial_decisions');
 
-        assert.strictEqual(pools[0].c, 2, 'miljor_db pools must be exactly 2 seeded pools');
-        assert.strictEqual(res[0].c, 0, 'miljor_db reservations must be 0');
-        assert.strictEqual(events[0].c, 0, 'miljor_db events must be 0');
-        assert.strictEqual(snaps[0].c, 0, 'miljor_db commercial snapshots must be 0');
-        assert.strictEqual(decisions[0].c, 0, 'miljor_db supplier decisions must be 0');
+        assert.strictEqual(Number(pools[0].c), Number(devPoolsBefore.c), 'miljor_db pools must remain unchanged');
+        assert.strictEqual(Number(res[0].c), Number(devResBefore.c), 'miljor_db reservations must remain unchanged');
+        assert.strictEqual(Number(events[0].c), Number(devEventsBefore.c), 'miljor_db events must remain unchanged');
+        assert.strictEqual(Number(snaps[0].c), Number(devSnapsBefore.c), 'miljor_db commercial snapshots must remain unchanged');
+        assert.strictEqual(Number(decisions[0].c), Number(devDecisionsBefore.c), 'miljor_db supplier decisions must remain unchanged');
       } finally {
         devConn.release();
       }

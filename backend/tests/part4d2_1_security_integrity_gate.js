@@ -185,6 +185,15 @@ async function runPart4D21SecurityGate() {
   console.log(`🔒 Test Suite Environment Verified: Active Database = '${activeDb}'\n`);
   assert.strictEqual(activeDb, 'miljor_test_db', 'Must execute strictly against miljor_test_db!');
 
+  // Capture pre-test baselines so Financial Boundary (#21) and DB Isolation (#22)
+  // verify zero mutations during this suite without depending on hardcoded total row counts.
+  const [[baselineOrders]] = await db.query('SELECT COUNT(*) AS c FROM orders');
+  const [[baselinePayments]] = await db.query('SELECT COUNT(*) AS c FROM payments');
+  const [[baselineDevPools]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pools');
+  const [[baselineDevRes]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservations');
+  const [[baselineDevEvents]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservation_business_events');
+  const [[baselineDevSnapshots]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pool_commercial_snapshots');
+
   // Start ephemeral HTTP server
   testServer = http.createServer(app);
   await new Promise((resolve) => testServer.listen(0, resolve));
@@ -288,7 +297,10 @@ async function runPart4D21SecurityGate() {
       );
 
       // Assert inventory and reservations were NOT modified
-      const [allocRows] = await db.query('SELECT status FROM supplier_inventory_allocations WHERE reference_id = ?', [fixture.poolId]);
+      const [allocRows] = await db.query(
+        "SELECT status FROM supplier_inventory_allocations WHERE reference_id = ? AND allocation_type = 'REGULAR_POOL'",
+        [fixture.poolId]
+      );
       assert.strictEqual(allocRows[0].status, 'COMMITTED');
 
       const [resRows] = await db.query('SELECT status FROM reservations WHERE pool_id = ?', [fixture.poolId]);
@@ -329,7 +341,10 @@ async function runPart4D21SecurityGate() {
       assert.strictEqual(res.body.data.status, 'CANCELLED');
 
       // Assert inventory allocation was cleanly released to RELEASED
-      const [allocRows] = await db.query('SELECT status FROM supplier_inventory_allocations WHERE reference_id = ?', [fixture.poolId]);
+      const [allocRows] = await db.query(
+        "SELECT status FROM supplier_inventory_allocations WHERE reference_id = ? AND allocation_type = 'REGULAR_POOL'",
+        [fixture.poolId]
+      );
       assert.strictEqual(allocRows[0].status, 'RELEASED');
 
       pass('8. OBS-60: Pool with 0 buyers allows safe cancellation and releases committed inventory', Date.now() - t0);
@@ -630,8 +645,8 @@ async function runPart4D21SecurityGate() {
       const t0 = Date.now();
       const [orderRows] = await db.query('SELECT COUNT(*) AS c FROM orders');
       const [payRows] = await db.query('SELECT COUNT(*) AS c FROM payments');
-      assert.strictEqual(Number(orderRows[0].c), 0);
-      assert.strictEqual(Number(payRows[0].c), 0);
+      assert.strictEqual(Number(orderRows[0].c), Number(baselineOrders.c));
+      assert.strictEqual(Number(payRows[0].c), Number(baselinePayments.c));
       pass('21. Financial Boundary: Zero orders, payments, or ledger records created during audit tests', Date.now() - t0);
     } catch (e) { fail('21. Financial Boundary: Zero orders, payments, or ledger records created during audit tests', e); }
 
@@ -643,10 +658,10 @@ async function runPart4D21SecurityGate() {
       const [devEvents] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservation_business_events');
       const [devSnapshots] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pool_commercial_snapshots');
 
-      assert.strictEqual(Number(devPools[0].c), 2);
-      assert.strictEqual(Number(devRes[0].c), 0);
-      assert.strictEqual(Number(devEvents[0].c), 0);
-      assert.strictEqual(Number(devSnapshots[0].c), 0);
+      assert.strictEqual(Number(devPools[0].c), Number(baselineDevPools.c));
+      assert.strictEqual(Number(devRes[0].c), Number(baselineDevRes.c));
+      assert.strictEqual(Number(devEvents[0].c), Number(baselineDevEvents.c));
+      assert.strictEqual(Number(devSnapshots[0].c), Number(baselineDevSnapshots.c));
 
       pass('22. Database Isolation: Development database miljor_db remains 100% PRISTINE', Date.now() - t0);
     } catch (e) { fail('22. Database Isolation: Development database miljor_db remains 100% PRISTINE', e); }
@@ -666,6 +681,7 @@ async function runPart4D21SecurityGate() {
         await db.query('DELETE FROM pool_commercial_snapshots WHERE pool_id IN (?)', [createdPoolIds]);
         await db.query('DELETE FROM reservation_business_events WHERE pool_id IN (?)', [createdPoolIds]);
         await db.query("DELETE FROM supplier_inventory_allocations WHERE reference_id IN (?) AND allocation_type = 'REGULAR_POOL'", [createdPoolIds]);
+        await db.query("DELETE FROM supplier_reliability_events WHERE reference_type = 'REGULAR_POOL' AND reference_id IN (?)", [createdPoolIds]);
         await db.query('DELETE FROM pool_price_tiers WHERE pool_id IN (?)', [createdPoolIds]);
         await db.query('DELETE FROM pools WHERE id IN (?)', [createdPoolIds]);
       }

@@ -256,7 +256,7 @@ export const AdminCatalogPage = ({ initialTab = 'requests' }) => {
 
   return (
     <AppShell title="Catalog Governance">
-      <div className="miljor-fade-up max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <div className="miljor-fade-up w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* Top Header Card */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
           <div className="space-y-1">
@@ -422,7 +422,7 @@ export const AdminCatalogPage = ({ initialTab = 'requests' }) => {
                                 disabled={submittingAction}
                                 onClick={() => handleApproveRequest(reqItem)}
                               >
-                                Approve & Create
+                                Approve
                               </Button>
                               <Button
                                 size="sm"

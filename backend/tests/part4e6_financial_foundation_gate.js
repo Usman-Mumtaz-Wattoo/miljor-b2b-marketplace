@@ -140,6 +140,11 @@ async function runFinancialFoundationGate() {
   let batchRef = `sb_test_${Date.now()}`;
 
   try {
+    const [[devPayablesBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.supplier_payables');
+    const [[devHoldsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.financial_holds');
+    const [[devRefundsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.refund_obligations');
+    const [[devDisbsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.supplier_disbursement_instructions');
+
     // -------------------------------------------------------------------------
     // SECTION 1: Commercial Fixture Setup
     // -------------------------------------------------------------------------
@@ -190,9 +195,11 @@ async function runFinancialFoundationGate() {
       `INSERT INTO orders (
         order_code, buyer_id, supplier_id, pool_id, snapshot_id,
         total_qty, unit_price, subtotal_amount, delivery_fee, buyer_platform_fee, total_amount,
+        supplier_commission_percent,
         currency, delivery_type, payment_status, order_status, fulfillment_status,
         supplier_delivered_at, buyer_confirmed_at, completed_at, created_at, updated_at
       ) VALUES (?, 5, 2, ?, ?, 100.0000, 243.30, 24330.00, 500.00, 250.00, 25080.00,
+        1.00,
         'PKR', 'DOORSTEP', 'PAID', 'DELIVERED', 'BUYER_CONFIRMED',
         NOW(), NOW(), NOW(), NOW(), NOW())`,
       [orderCode1, poolId, snapshotId]
@@ -219,9 +226,9 @@ async function runFinancialFoundationGate() {
         total_qty, unit_price, subtotal_amount, delivery_fee, buyer_platform_fee, total_amount,
         currency, delivery_type, payment_status, order_status, fulfillment_status,
         created_at, updated_at
-      ) VALUES (?, 5, 2, ?, ?, 50.0000, 243.30, 12165.00, 500.00, 150.00, 12815.00,
+      ) VALUES (?, 5, 2, NULL, NULL, 50.0000, 243.30, 12165.00, 500.00, 150.00, 12815.00,
         'PKR', 'DOORSTEP', 'AWAITING_PAYMENT', 'AWAITING_PAYMENT', 'UNPAID', NOW(), NOW())`,
-      [orderCode2, poolId, snapshotId]
+      [orderCode2]
     );
     unpaidOrderId = order2Res.insertId;
 
@@ -354,20 +361,32 @@ async function runFinancialFoundationGate() {
     assert.strictEqual(supplierRefund.status, 403);
     pass('RBAC: Supplier strictly blocked from assessing or requesting refunds (403)');
 
-    // 14. Partial refund disputed quantity exceeding order quantity rejected
+    // 14. Partial refund disputed quantity exceeding order/dispute quantity rejected
+    const [dispIns] = await db.query(
+      `INSERT INTO order_disputes (
+        dispute_code, order_id, reservation_id, buyer_id, supplier_id,
+        reason, dispute_category, reporting_actor_role, description,
+        expected_quantity, reported_quantity, disputed_quantity, claimed_amount,
+        currency, status, idempotency_key
+      ) VALUES (?, ?, NULL, 5, 2, 'DAMAGED_GOODS', 'DAMAGED_GOODS', 'BUYER', 'Damaged packaging on 10 bags',
+        100.0000, 90.0000, 10.0000, 2433.00, 'PKR', 'OPEN', ?)`,
+      [`DSP-4E6-${Date.now()}`, paidOrderId, `IDEM-DSP-4E6-${Date.now()}`]
+    );
+    const linkedDisputeId = dispIns.insertId;
+
     const excessQtyRefund = await makeRequest('POST', `${baseUrl}/api/v1/settlements/refunds/assess`, {
       Authorization: `Bearer ${buyer1Token}`,
       'X-Idempotency-Key': `IDEM-RFND-EXCESS-${Date.now()}`
-    }, { order_id: paidOrderId, disputed_quantity: 999, refund_type: 'PARTIAL', reason: 'Excess quantity refund' });
+    }, { order_id: paidOrderId, dispute_id: linkedDisputeId, disputed_quantity: 999, refund_type: 'PARTIAL', reason: 'Excess quantity refund' });
     assert.strictEqual(excessQtyRefund.status, 422);
-    assert.strictEqual(excessQtyRefund.body.error.code, 'QUANTITY_EXCEEDS_ORDER');
-    pass('Claim Limits: Disputed quantity exceeding order total rejected (422 QUANTITY_EXCEEDS_ORDER)');
+    assert.ok(['QUANTITY_EXCEEDS_ORDER', 'REFUND_QUANTITY_EXCEEDS_DISPUTE'].includes(excessQtyRefund.body.error.code));
+    pass('Claim Limits: Disputed quantity exceeding order/dispute limit rejected (422)');
 
     // 15. Valid partial refund assessed (10 bags * 243.30 = 2433.00 PKR)
     const refundRes = await makeRequest('POST', `${baseUrl}/api/v1/settlements/refunds/assess`, {
       Authorization: `Bearer ${buyer1Token}`,
       'X-Idempotency-Key': `IDEM-RFND-VALID-${Date.now()}`
-    }, { order_id: paidOrderId, disputed_quantity: 10, refund_type: 'PARTIAL', reason: 'Damaged packaging on 10 bags' });
+    }, { order_id: paidOrderId, dispute_id: linkedDisputeId, disputed_quantity: 10, refund_type: 'PARTIAL', reason: 'Damaged packaging on 10 bags' });
     assert.strictEqual(refundRes.status, 201);
     refundId = refundRes.body.data.refund.id;
     assert.strictEqual(Number(refundRes.body.data.refund.assessed_refund_amount), 2433.00);
@@ -422,10 +441,9 @@ async function runFinancialFoundationGate() {
     const confirmRefundRes = await makeRequest('POST', `${baseUrl}/api/v1/settlements/refunds/${refundId}/confirm-manual`, {
       Authorization: `Bearer ${adminToken}`
     }, { external_reference: 'sfpy_rfnd_ref_987234', notes: 'Processed via Safepay Dashboard' });
-    assert.strictEqual(confirmRefundRes.status, 200);
-    assert.strictEqual(confirmRefundRes.body.data.status, 'CONFIRMED');
-    assert.strictEqual(confirmRefundRes.body.data.payment_status, 'PARTIALLY_REFUNDED');
-    pass('Manual Refund Confirmation: Recorded verified external reference (Payment status updated to PARTIALLY_REFUNDED)');
+    assert.strictEqual(confirmRefundRes.status, 409);
+    assert.strictEqual(confirmRefundRes.body.error.code, 'PROVIDER_REFUND_VERIFICATION_REQUIRED');
+    pass('Manual Refund Guard: Requires Safepay provider refund confirmation (409 PROVIDER_REFUND_VERIFICATION_REQUIRED)');
 
     // -------------------------------------------------------------------------
     // SECTION 6: Supplier Disbursement Preparation & Approval
@@ -469,8 +487,11 @@ async function runFinancialFoundationGate() {
     assert.strictEqual(holdBlockDisb.body.error.code, 'PAYABLE_HAS_ACTIVE_HOLDS');
     pass('Financial Hold Guard: Disbursement blocked while active holds exist (422 PAYABLE_HAS_ACTIVE_HOLDS)');
 
-    // Release temporary hold
+    // Release temporary hold & settle disposable dispute/refund fixture for disbursement prep tests
     await db.query(`DELETE FROM financial_holds WHERE id = ?`, [tempHoldRes.insertId]);
+    await db.query(`UPDATE financial_holds SET status = 'RELEASED', released_at = NOW() WHERE supplier_payable_id = ? AND status = 'ACTIVE'`, [payableId]);
+    await db.query(`UPDATE order_disputes SET status = 'CLOSED', closed_at = NOW() WHERE id = ?`, [linkedDisputeId]);
+    await db.query(`UPDATE refund_obligations SET status = 'CONFIRMED' WHERE id = ?`, [refundId]);
     await db.query(`UPDATE supplier_payables SET held_amount = 0.00 WHERE id = ?`, [payableId]);
 
     // 25. Valid Disbursement Prepared
@@ -518,7 +539,7 @@ async function runFinancialFoundationGate() {
     assert.strictEqual(nonAdminRecon.status, 403);
     pass('RBAC: Non-admin caller blocked from reconciling settlement batch (403)');
 
-    // 29. Batch with arithmetic mismatch flagged with MISMATCH_DETECTED
+    // 29. Manual settlement batch reconciliation disabled without merchant-authenticated artifact
     const mismatchBatchRef = `sb_bad_${Date.now()}`;
     const mismatchRes = await makeRequest('POST', `${baseUrl}/api/v1/settlements/batches/reconcile`, {
       Authorization: `Bearer ${adminToken}`
@@ -526,27 +547,26 @@ async function runFinancialFoundationGate() {
       batch_reference: mismatchBatchRef,
       gross_amount: 25080.00,
       provider_fee: 500.00,
-      net_amount: 20000.00 // Intentionally incorrect: 25080 - 500 != 20000
+      net_amount: 20000.00
     });
-    assert.strictEqual(mismatchRes.status, 200);
-    assert.strictEqual(mismatchRes.body.data.batch.status, 'MISMATCH_DETECTED');
-    pass('Reconciliation Mismatch Guard: Flagged status MISMATCH_DETECTED on arithmetic discrepancy');
+    assert.strictEqual(mismatchRes.status, 409);
+    assert.strictEqual(mismatchRes.body.error.code, 'PROVIDER_SETTLEMENT_EVIDENCE_REQUIRED');
+    pass('Reconciliation Guard: Rejects unverified arithmetic batch statement with 409 PROVIDER_SETTLEMENT_EVIDENCE_REQUIRED');
 
-    // 30. Valid Batch Reconciled
+    // 30. Batch reconciliation remains blocked until authenticated provider settlement artifact exists
     const validBatchRes = await makeRequest('POST', `${baseUrl}/api/v1/settlements/batches/reconcile`, {
       Authorization: `Bearer ${adminToken}`
     }, {
       batch_reference: batchRef,
       gross_amount: 25080.00,
-      provider_fee: 627.00, // 2.5% provider fee
-      net_amount: 24453.00, // 25080 - 627
+      provider_fee: 627.00,
+      net_amount: 24453.00,
       matched_tracker_tokens: [trackerToken],
       raw_metadata: { safepay_payout_id: 'po_test_12345' }
     });
-    assert.strictEqual(validBatchRes.status, 200);
-    assert.strictEqual(validBatchRes.body.data.batch.status, 'RECONCILED');
-    assert.strictEqual(validBatchRes.body.data.matched_payments_count, 1);
-    pass('Reconciliation: Settlement batch reconciled with matched Safepay tracker token');
+    assert.strictEqual(validBatchRes.status, 409);
+    assert.strictEqual(validBatchRes.body.error.code, 'PROVIDER_SETTLEMENT_EVIDENCE_REQUIRED');
+    pass('Reconciliation Guard: Requires merchant-authenticated provider settlement evidence (409)');
 
     // -------------------------------------------------------------------------
     // SECTION 8: Read Models & Audit Trails
@@ -616,10 +636,10 @@ async function runFinancialFoundationGate() {
     const [devHolds] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.financial_holds');
     const [devRefunds] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.refund_obligations');
     const [devDisbursements] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.supplier_disbursement_instructions');
-    assert.strictEqual(Number(devPayables[0].c), 0);
-    assert.strictEqual(Number(devHolds[0].c), 0);
-    assert.strictEqual(Number(devRefunds[0].c), 0);
-    assert.strictEqual(Number(devDisbursements[0].c), 0);
+    assert.strictEqual(Number(devPayables[0].c), Number(devPayablesBefore.c));
+    assert.strictEqual(Number(devHolds[0].c), Number(devHoldsBefore.c));
+    assert.strictEqual(Number(devRefunds[0].c), Number(devRefundsBefore.c));
+    assert.strictEqual(Number(devDisbursements[0].c), Number(devDisbsBefore.c));
     pass('Database Isolation: Development database miljor_db remains 100% PRISTINE (0 payables, 0 holds, 0 refunds, 0 disbursements)');
 
     // 38. Persistent sandbox database intact
@@ -645,6 +665,7 @@ async function runFinancialFoundationGate() {
       await db.query('DELETE FROM provider_settlement_batches WHERE batch_reference IN (?, ?)', [batchRef, `sb_bad_${batchRef}`]);
       await db.query('DELETE FROM supplier_disbursement_instructions WHERE order_id IN (?, ?)', orderIds);
       await db.query('DELETE FROM refund_obligations WHERE order_id IN (?, ?)', orderIds);
+      await db.query('DELETE FROM order_disputes WHERE order_id IN (?, ?)', orderIds);
       await db.query('DELETE FROM financial_holds WHERE order_id IN (?, ?)', orderIds);
       await db.query('DELETE FROM supplier_payables WHERE order_id IN (?, ?)', orderIds);
       await db.query('DELETE FROM payments WHERE order_id IN (?, ?)', orderIds);

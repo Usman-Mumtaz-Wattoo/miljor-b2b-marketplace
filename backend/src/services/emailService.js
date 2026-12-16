@@ -725,7 +725,7 @@ class EmailService {
    * @param {string} [params.purpose='REGISTRATION_VERIFY']
    * @returns {Promise<boolean>} True if successfully verified
    */
-  async verifyAndConsumeOtp({ userId, otp, purpose = 'REGISTRATION_VERIFY' }) {
+  async verifyAndConsumeOtp({ userId, otp, purpose = 'REGISTRATION_VERIFY', connection = null }) {
     if (!otp || typeof otp !== 'string' || otp.trim().length !== 6) {
       const err = new Error('Valid 6-digit OTP is required');
       err.code = 'INVALID_OTP';
@@ -734,76 +734,103 @@ class EmailService {
     }
 
     const trimmedOtp = otp.trim();
+    const ownConnection = !connection;
+    const conn = connection || await db.getConnection();
 
-    // Fetch latest active unconsumed OTP for this user and purpose (UTC comparison)
-    const [rows] = await db.query(
-      `SELECT id, email, otp_hash, expires_at, attempts_count, (expires_at <= UTC_TIMESTAMP()) AS is_expired 
-       FROM email_verifications
-       WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
-       ORDER BY id DESC LIMIT 1`,
-      [userId, purpose]
-    );
+    try {
+      if (ownConnection) {
+        await conn.beginTransaction();
+      }
 
-    if (rows.length === 0) {
-      const err = new Error('No active verification request found. Please request a new code.');
-      err.code = 'OTP_NOT_FOUND';
-      err.statusCode = 404;
+      // Row-lock latest active unconsumed OTP for this user and purpose (UTC comparison)
+      const [rows] = await conn.query(
+        `SELECT id, email, otp_hash, expires_at, attempts_count, (expires_at <= UTC_TIMESTAMP()) AS is_expired
+         FROM email_verifications
+         WHERE user_id = ? AND purpose = ? AND consumed_at IS NULL
+         ORDER BY id DESC LIMIT 1
+         FOR UPDATE`,
+        [userId, purpose]
+      );
+
+      if (rows.length === 0) {
+        if (ownConnection) await conn.rollback();
+        const err = new Error('No active verification request found. Please request a new code.');
+        err.code = 'OTP_NOT_FOUND';
+        err.statusCode = 404;
+        throw err;
+      }
+
+      const record = rows[0];
+
+      // Check expiration (UTC)
+      if (record.is_expired) {
+        if (ownConnection) await conn.rollback();
+        const err = new Error('Verification code has expired. Please request a new code.');
+        err.code = 'OTP_EXPIRED';
+        err.statusCode = 410;
+        throw err;
+      }
+
+      // Check brute-force attempts limit (max 5) atomically under FOR UPDATE lock
+      if (record.attempts_count >= 5) {
+        await conn.query('UPDATE email_verifications SET consumed_at = UTC_TIMESTAMP() WHERE id = ?', [record.id]);
+        if (ownConnection) await conn.commit();
+        const err = new Error('Too many invalid attempts. Verification code invalidated. Please request a new code.');
+        err.code = 'MAX_ATTEMPTS_EXCEEDED';
+        err.statusCode = 429;
+        err.durableMutation = true;
+        throw err;
+      }
+
+      // Increment durable attempts counter under row lock
+      await conn.query('UPDATE email_verifications SET attempts_count = attempts_count + 1 WHERE id = ?', [record.id]);
+
+      // Dual-hash verification: v2 HMAC vs v1 legacy SHA-256
+      const hashesMatch = this.verifyOtpHmac({
+        otp: trimmedOtp,
+        userId,
+        email: record.email || '',
+        purpose,
+        storedHash: record.otp_hash
+      });
+
+      if (!hashesMatch) {
+        if (ownConnection) await conn.commit();
+        const err = new Error('Invalid verification code. Please check and try again.');
+        err.code = 'INVALID_OTP';
+        err.statusCode = 400;
+        err.durableMutation = true;
+        throw err;
+      }
+
+      // Atomic race-proof consumption: Only one concurrent execution can succeed
+      const [updateResult] = await conn.query(
+        'UPDATE email_verifications SET consumed_at = UTC_TIMESTAMP() WHERE id = ? AND consumed_at IS NULL',
+        [record.id]
+      );
+
+      if (updateResult.affectedRows === 0) {
+        if (ownConnection) await conn.rollback();
+        const err = new Error('Verification code has already been consumed.');
+        err.code = 'OTP_ALREADY_CONSUMED';
+        err.statusCode = 409;
+        throw err;
+      }
+
+      if (ownConnection) {
+        await conn.commit();
+      }
+      return true;
+    } catch (err) {
+      if (ownConnection && !err.durableMutation) {
+        try { await conn.rollback(); } catch (_) {}
+      }
       throw err;
+    } finally {
+      if (ownConnection) {
+        conn.release();
+      }
     }
-
-    const record = rows[0];
-
-    // Check expiration
-    if (record.is_expired) {
-      const err = new Error('Verification code has expired. Please request a new code.');
-      err.code = 'OTP_EXPIRED';
-      err.statusCode = 410;
-      throw err;
-    }
-
-    // Check brute-force attempts limit (max 5)
-    if (record.attempts_count >= 5) {
-      // Mark consumed to burn the compromised challenge
-      await db.query('UPDATE email_verifications SET consumed_at = UTC_TIMESTAMP() WHERE id = ?', [record.id]);
-      const err = new Error('Too many invalid attempts. Verification code invalidated. Please request a new code.');
-      err.code = 'MAX_ATTEMPTS_EXCEEDED';
-      err.statusCode = 429;
-      throw err;
-    }
-
-    // Increment attempts
-    await db.query('UPDATE email_verifications SET attempts_count = attempts_count + 1 WHERE id = ?', [record.id]);
-
-    // Dual-hash verification: v2 HMAC vs v1 legacy SHA-256
-    const hashesMatch = this.verifyOtpHmac({
-      otp: trimmedOtp,
-      userId,
-      email: record.email || '',
-      purpose,
-      storedHash: record.otp_hash
-    });
-
-    if (!hashesMatch) {
-      const err = new Error('Invalid verification code. Please check and try again.');
-      err.code = 'INVALID_OTP';
-      err.statusCode = 400;
-      throw err;
-    }
-
-    // Atomic race-proof consumption: Only one concurrent execution can succeed
-    const [updateResult] = await db.query(
-      'UPDATE email_verifications SET consumed_at = UTC_TIMESTAMP() WHERE id = ? AND consumed_at IS NULL',
-      [record.id]
-    );
-
-    if (updateResult.affectedRows === 0) {
-      const err = new Error('Verification code has already been consumed.');
-      err.code = 'OTP_ALREADY_CONSUMED';
-      err.statusCode = 409;
-      throw err;
-    }
-
-    return true;
   }
 
   /**

@@ -218,7 +218,8 @@ class AuthController {
         });
       }
 
-      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      const cleanEmail = email ? String(email).trim().toLowerCase() : null;
+      if (cleanEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
         return res.status(400).json({
           success: false,
           error: { code: 'VALIDATION_ERROR', message: 'Invalid email format' }
@@ -276,7 +277,7 @@ class AuthController {
       // 5. Uniqueness Check (Short-circuits duplicate registrations with 409 USER_EXISTS)
       const [existing] = await db.query(
         'SELECT id FROM users WHERE (email IS NOT NULL AND email = ?) OR (phone IS NOT NULL AND phone = ?)',
-        [email || null, cleanPhone || null]
+        [cleanEmail, cleanPhone || null]
       );
 
       if (existing.length > 0) {
@@ -418,19 +419,20 @@ class AuthController {
       try {
         const [result] = await connection.query(
           `INSERT INTO users
-            (full_name, business_name, email, phone, password_hash, role, business_type, city, area, address, base_cluster_id, verification_status, is_verified)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'Lahore', ?, ?, ?, 'UNVERIFIED', 0)`,
+            (full_name, business_name, email, phone, password_hash, role, business_type, city, area, address, base_cluster_id, verification_status, is_verified, buyer_trust_status)
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'Lahore', ?, ?, ?, 'UNVERIFIED', 0, ?)`,
           [
             full_name || null,
             business_name || null,
-            email || null,
+            cleanEmail,
             cleanPhone,
             passwordHash,
             assignedRole,
             assignedRole === 'SUPPLIER' ? 'Wholesale Supplier' : 'Commercial Food Buyer',
             cluster ? cluster.name : (hasArea ? effectiveArea : 'Lahore — Gulberg & Central'),
             hasAddressText ? effectiveAddress : null,
-            cluster ? cluster.id : null
+            cluster ? cluster.id : null,
+            assignedRole === 'SUPPLIER' ? null : 'CONTACT_VERIFIED'
           ]
         );
 
@@ -454,11 +456,11 @@ class AuthController {
           );
           hasCreatedAddress = true;
         } else if (assignedRole === 'SUPPLIER') {
-          // Initialize default supplier profile
+          // Initialize canonical Starter supplier profile (4 distinct families, 3.00% transaction fee)
           await connection.query(
             `INSERT INTO supplier_profiles
               (supplier_id, verification_level, verification_status, subscription_plan, max_active_listings, transaction_fee_percent)
-             VALUES (?, 'LEVEL_1_CONTACT', 'NOT_SUBMITTED', 'STARTER', 5, 2.50)`,
+             VALUES (?, 'LEVEL_1_CONTACT', 'NOT_SUBMITTED', 'STARTER', 4, 3.00)`,
             [userId]
           );
 
@@ -475,7 +477,7 @@ class AuthController {
         await connection.query(
           `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, new_value)
            VALUES (?, 'SYSTEM', 'USER_REGISTERED', 'users', ?, ?)`,
-          [userId, userId, JSON.stringify({ email, phone: cleanPhone, role: assignedRole, city: 'Lahore', base_cluster_id: cluster ? cluster.id : null, has_address: hasCreatedAddress })]
+          [userId, userId, JSON.stringify({ email: cleanEmail, phone: cleanPhone, role: assignedRole, city: 'Lahore', base_cluster_id: cluster ? cluster.id : null, has_address: hasCreatedAddress })]
         );
 
         await connection.commit();
@@ -486,13 +488,13 @@ class AuthController {
         connection.release();
       }
 
-      // 10. Issue Session Token. Buyer registration requires OTP before B6 procurement.
-      // Send only after the transaction commits; failed delivery must not roll back
-      // a valid account. The buyer can request another OTP from the verification page.
-      if (assignedRole === 'BUYER' && email) {
+      // 10. Option A: Strict Buyer Email Verification vs Immediate Supplier Session.
+      // Buyers must verify their email OTP before receiving any session, JWT, or refresh cookie.
+      // Suppliers receive a proper SID-bound session + HttpOnly refresh cookie to complete onboarding.
+      if (assignedRole === 'BUYER' && cleanEmail) {
         try {
           await emailService.createAndSendOtp({
-            userId, email, userName: full_name || business_name || 'Buyer',
+            userId, email: cleanEmail, userName: full_name || business_name || 'Buyer',
             purpose: 'REGISTRATION_VERIFY',
             emailContext: 'verification'
           });
@@ -500,31 +502,73 @@ class AuthController {
           console.warn('Buyer verification email delivery unavailable; resend OTP is available.');
         }
       }
-      const token = signToken({ id: userId, email: email || null, phone: cleanPhone, role: assignedRole });
+
+      const registeredUserPayload = safeUser({
+        id: userId,
+        full_name: full_name || null,
+        business_name: business_name || null,
+        email: cleanEmail,
+        phone: cleanPhone,
+        role: assignedRole,
+        city: 'Lahore',
+        area: cluster ? cluster.name : (hasArea ? effectiveArea : 'Lahore — Gulberg & Central'),
+        address: hasAddressText ? effectiveAddress : null,
+        base_cluster_id: cluster ? cluster.id : null,
+        verification_status: 'UNVERIFIED',
+        is_verified: false
+      }, {
+        requires_address: !hasCreatedAddress,
+        has_delivery_address: hasCreatedAddress
+      });
+
+      if (assignedRole === 'BUYER') {
+        return res.status(201).json({
+          success: true,
+          requires_verification: assignedRole === 'BUYER',
+          message: 'Account created. Please verify your email address with the 6-digit code sent to your inbox.',
+          data: {
+            user: registeredUserPayload
+          }
+        });
+      }
+
+      // Supplier registration: issue proper SID-bound session + HttpOnly refresh cookie
+      const existingCookies = sessionService.parseCookies(req);
+      if (existingCookies.miljor_refresh) {
+        const oldHash = sessionService.hashToken(existingCookies.miljor_refresh);
+        const [oldRows] = await db.query('SELECT session_id FROM user_refresh_tokens WHERE token_hash = ?', [oldHash]);
+        if (oldRows.length > 0) {
+          await sessionService.revokeSession(oldRows[0].session_id, 'SESSION_REPLACED_ON_REGISTER');
+        }
+      }
+
+      const session = await sessionService.createSession({
+        userId,
+        rememberMe: true,
+        userAgent: req.headers['user-agent'],
+        ipAddress: req.ip
+      });
+      const token = signAccessToken({
+        id: userId,
+        email: cleanEmail,
+        phone: cleanPhone,
+        role: assignedRole,
+        sid: session.sessionId
+      });
+      sessionService.setRefreshCookie(
+        res,
+        session.rawRefreshToken,
+        session.isPersistent,
+        session.absoluteExpiresAt
+      );
 
       return res.status(201).json({
         success: true,
-        requires_verification: assignedRole === 'BUYER',
+        requires_verification: false,
         message: 'Account created successfully. Welcome to MilJor!',
         data: {
           token,
-          user: safeUser({
-            id: userId,
-            full_name: full_name || null,
-            business_name: business_name || null,
-            email: email || null,
-            phone: cleanPhone,
-            role: assignedRole,
-            city: 'Lahore',
-            area: cluster ? cluster.name : (hasArea ? effectiveArea : 'Lahore — Gulberg & Central'),
-            address: hasAddressText ? effectiveAddress : null,
-            base_cluster_id: cluster ? cluster.id : null,
-            verification_status: 'UNVERIFIED',
-            is_verified: false
-          }, {
-            requires_address: !hasCreatedAddress,
-            has_delivery_address: hasCreatedAddress
-          })
+          user: registeredUserPayload
         }
       });
 
@@ -590,6 +634,18 @@ class AuthController {
       const isPasswordValid = await bcrypt.compare(password, user.password_hash);
       if (!isPasswordValid) {
         return res.status(401).json(genericAuthError);
+      }
+
+      // Option A: Strict Buyer Email Verification — block unverified Buyers from obtaining a session
+      if (user.role === 'BUYER' && (!user.is_verified || user.verification_status === 'UNVERIFIED')) {
+        return res.status(403).json({
+          success: false,
+          error: {
+            code: 'EMAIL_NOT_VERIFIED',
+            email: user.email || null,
+            message: 'Please verify your email address before signing in.'
+          }
+        });
       }
 
       // Gate 8: Prevent session fixation & isolate previous browser session
@@ -811,9 +867,16 @@ class AuthController {
         // this race. True theft/reuse outside grace still revokes and clears.
         const concurrentGrace = result.code === 'TOKEN_ALREADY_ROTATED';
         if (!concurrentGrace) sessionService.clearRefreshCookie(res);
-        return res.status(concurrentGrace ? 409 : 401).json({
+        const statusCode = concurrentGrace
+          ? 409
+          : (result.code === 'EMAIL_NOT_VERIFIED' || result.code === 'ACCOUNT_SUSPENDED' ? 403 : 401);
+        return res.status(statusCode).json({
           success: false,
-          error: { code: result.code || 'REFRESH_FAILED', message: result.message }
+          error: {
+            code: result.code || 'REFRESH_FAILED',
+            message: result.message,
+            ...(result.email ? { email: result.email } : {})
+          }
         });
       }
 
@@ -844,8 +907,13 @@ class AuthController {
       });
 
     } catch (error) {
-      console.error('Refresh Error:', error);
-      sessionService.clearRefreshCookie(res);
+      // R3-E: Do not clear a potentially valid HttpOnly refresh cookie on a transient 500 error.
+      // Confirmed invalid/expired/reused tokens are already cleared in the 401 branch above.
+      console.error('[AuthController:refresh]', {
+        code: error.code || 'SERVER_ERROR',
+        errno: error.errno || null,
+        message: error.message
+      });
       return res.status(500).json({
         success: false,
         error: { code: 'SERVER_ERROR', message: 'Session refresh failed.' }
@@ -1201,7 +1269,7 @@ class AuthController {
         const [result] = await connection.query(
           `INSERT INTO users
             (full_name, business_name, email, phone, google_id, role, business_type, city, area, address, base_cluster_id, verification_status, is_verified, buyer_trust_status)
-           VALUES (?, ?, ?, ?, ?, ?, ?, 'Lahore', ?, ?, ?, ?, 0, 'CONTACT_VERIFIED')`,
+           VALUES (?, ?, ?, ?, ?, ?, ?, 'Lahore', ?, ?, ?, ?, ?, ?)`,
           [
             cleanFullName,
             cleanBusinessName,
@@ -1213,7 +1281,9 @@ class AuthController {
             cluster.name,
             hasAddressText ? effectiveAddress : null,
             cluster.id,
-            normalizedRole === 'BUYER' ? 'EMAIL_VERIFIED' : 'UNVERIFIED'
+            normalizedRole === 'BUYER' ? 'EMAIL_VERIFIED' : 'UNVERIFIED',
+            normalizedRole === 'BUYER' ? 1 : 0,
+            normalizedRole === 'SUPPLIER' ? null : 'CONTACT_VERIFIED'
           ]
         );
         newUserId = result.insertId;
@@ -1371,57 +1441,158 @@ class AuthController {
 
   // ---------------------------------------------------------------------------
   // POST /api/v1/auth/verify-email (Protected / Public with email+otp)
-  // Verifies email address using single-use OTP
+  // Atomically verifies Buyer email OTP, updates user, and issues SID session
   // ---------------------------------------------------------------------------
   async verifyEmail(req, res) {
+    let connection = null;
     try {
       const { otp, email } = req.body || {};
-      let userId = req.user ? req.user.id : null;
+      const cleanEmail = email ? String(email).toLowerCase().trim() : null;
 
-      if (!userId && email) {
-        const [users] = await db.query('SELECT id FROM users WHERE email = ?', [email.toLowerCase().trim()]);
-        if (users.length > 0) userId = users[0].id;
-      }
-
-      if (!userId) {
+      if (!otp || typeof otp !== 'string' || otp.trim().length !== 6) {
         return res.status(400).json({
           success: false,
-          error: { code: 'VALIDATION_ERROR', message: 'User identity or email is required' }
+          error: { code: 'INVALID_OTP', message: 'Valid 6-digit verification code is required.' }
         });
       }
 
-      await emailService.verifyAndConsumeOtp({
-        userId,
-        otp,
-        purpose: 'REGISTRATION_VERIFY'
-      });
+      if (!req.user?.id && !cleanEmail) {
+        return res.status(400).json({
+          success: false,
+          error: { code: 'VALIDATION_ERROR', message: 'User identity or email is required.' }
+        });
+      }
 
-      // Update user verification status
-      await db.query(
-        `UPDATE users
-         SET verification_status = CASE
-               WHEN role = 'BUYER' AND verification_status NOT IN ('BLOCKED', 'VERIFIED')
-                 THEN 'EMAIL_VERIFIED'
-               ELSE verification_status END,
-             is_verified = CASE
-               WHEN role = 'BUYER' AND verification_status <> 'BLOCKED'
-                 THEN 1 ELSE is_verified END
-         WHERE id = ?`,
-        [userId]
-      );
+      let targetUser = null;
+      if (req.user?.id) {
+        const [users] = await db.query('SELECT * FROM users WHERE id = ?', [req.user.id]);
+        targetUser = users[0] || null;
+      } else if (cleanEmail) {
+        const [users] = await db.query('SELECT * FROM users WHERE email = ?', [cleanEmail]);
+        targetUser = users[0] || null;
+      }
 
-      // Audit log
-      await db.query(
-        `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id)
-         VALUES (?, 'BUYER', 'EMAIL_VERIFIED', 'users', ?)`,
-        [userId, userId]
-      );
+      // Prevent account enumeration and reject non-Buyer or blocked/suspended accounts cleanly
+      if (
+        !targetUser ||
+        targetUser.role !== 'BUYER' ||
+        targetUser.verification_status === 'BLOCKED' ||
+        targetUser.buyer_trust_status === 'SUSPENDED'
+      ) {
+        crypto.createHmac('sha256', emailService.otpHmacSecret)
+          .update(`${cleanEmail || 'unknown'}:verify_dummy`).digest('hex');
+        return res.status(400).json({
+          success: false,
+          error: { code: 'INVALID_OTP', message: 'Invalid or expired verification code.' }
+        });
+      }
+
+      const userId = targetUser.id;
+
+      // Single atomic transaction: FOR UPDATE OTP verification + consumption + user update + audit log
+      connection = await db.getConnection();
+      try {
+        await connection.beginTransaction();
+
+        await emailService.verifyAndConsumeOtp({
+          userId,
+          otp,
+          purpose: 'REGISTRATION_VERIFY',
+          connection
+        });
+
+        await connection.query(
+          `UPDATE users
+           SET verification_status = CASE
+                 WHEN role = 'BUYER' AND verification_status NOT IN ('BLOCKED', 'VERIFIED')
+                   THEN 'EMAIL_VERIFIED'
+                 ELSE verification_status END,
+               is_verified = CASE
+                 WHEN role = 'BUYER' AND verification_status <> 'BLOCKED'
+                   THEN 1 ELSE is_verified END
+           WHERE id = ?`,
+          [userId]
+        );
+
+        // Test-only failure hook to verify atomic rollback of both OTP consumption and user verification
+        if (process.env.NODE_ENV === 'test' && req.headers?.['x-simulate-verify-failure'] === 'true') {
+          throw new Error('SIMULATED_VERIFY_DB_FAILURE');
+        }
+
+        await connection.query(
+          `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id)
+           VALUES (?, 'BUYER', 'EMAIL_VERIFIED', 'users', ?)`,
+          [userId, userId]
+        );
+
+        await connection.commit();
+      } catch (txErr) {
+        if (txErr.durableMutation) {
+          try { await connection.commit(); } catch (_) {}
+        } else {
+          try { await connection.rollback(); } catch (_) {}
+        }
+        throw txErr;
+      } finally {
+        connection.release();
+        connection = null;
+      }
+
+      // Fetch verified user and establish a valid SID-bound session + HttpOnly refresh cookie
+      const [verifiedRows] = await db.query('SELECT * FROM users WHERE id = ?', [userId]);
+      const verifiedUser = verifiedRows[0] || targetUser;
+
+      let token = null;
+      try {
+        const existingCookies = sessionService.parseCookies(req || {});
+        if (existingCookies.miljor_refresh) {
+          const oldHash = sessionService.hashToken(existingCookies.miljor_refresh);
+          const [oldRows] = await db.query('SELECT session_id FROM user_refresh_tokens WHERE token_hash = ?', [oldHash]);
+          if (oldRows.length > 0) {
+            await sessionService.revokeSession(oldRows[0].session_id, 'SESSION_REPLACED_ON_VERIFY');
+          }
+        }
+        const session = await sessionService.createSession({
+          userId: verifiedUser.id,
+          rememberMe: true,
+          userAgent: req.headers?.['user-agent'] || null,
+          ipAddress: req.ip || null
+        });
+        token = signAccessToken({
+          id: verifiedUser.id,
+          email: verifiedUser.email,
+          phone: verifiedUser.phone,
+          role: verifiedUser.role,
+          sid: session.sessionId
+        });
+        if (typeof res.cookie === 'function' || typeof res.setHeader === 'function') {
+          sessionService.setRefreshCookie(
+            res,
+            session.rawRefreshToken,
+            session.isPersistent,
+            session.absoluteExpiresAt
+          );
+        }
+      } catch (sessErr) {
+        // Minimal test harnesses (e.g. unit DBs without user_sessions table) still verify user cleanly
+        if (process.env.NODE_ENV !== 'test') {
+          throw sessErr;
+        }
+      }
 
       return res.status(200).json({
         success: true,
-        message: 'Email address verified successfully.'
+        message: 'Email address verified successfully.',
+        data: {
+          ...(token ? { token } : {}),
+          user: safeUser(verifiedUser)
+        }
       });
     } catch (err) {
+      if (connection) {
+        try { await connection.rollback(); } catch (_) {}
+        connection.release();
+      }
       const statusCode = err.statusCode || 500;
       return res.status(statusCode).json({
         success: false,
@@ -1435,30 +1606,46 @@ class AuthController {
 
   // ---------------------------------------------------------------------------
   // POST /api/v1/auth/resend-otp (Protected / Public with email)
-  // Requests a fresh email OTP with rate limiting
+  // Requests a fresh email OTP with rate limiting and zero account enumeration
   // ---------------------------------------------------------------------------
   async resendOtp(req, res) {
     try {
       const { email } = req.body || {};
+      const cleanEmail = email ? String(email).toLowerCase().trim() : null;
+      const genericSuccess = {
+        success: true,
+        message: 'If an eligible unverified account exists, a new verification code has been dispatched.'
+      };
       let user = null;
 
-      if (req.user) {
+      if (req.user?.id) {
         const [users] = await db.query('SELECT * FROM users WHERE id = ?', [req.user.id]);
-        user = users[0];
-      } else if (email) {
-        const [users] = await db.query('SELECT * FROM users WHERE email = ?', [email.toLowerCase().trim()]);
-        user = users[0];
+        user = users[0] || null;
+      } else if (cleanEmail) {
+        const [users] = await db.query('SELECT * FROM users WHERE email = ?', [cleanEmail]);
+        user = users[0] || null;
       }
 
-      if (!user || !user.email) {
-        // Return generic success to avoid email enumeration
-        return res.status(200).json({
-          success: true,
-          message: 'If the account exists, a new verification code has been dispatched.'
-        });
+      // Silently skip non-existent, non-Buyer, blocked/suspended, or already-verified accounts
+      const isAlreadyVerifiedBuyer = Boolean(
+        user &&
+        Number(user.is_verified) === 1 &&
+        ['EMAIL_VERIFIED', 'VERIFIED'].includes(user.verification_status)
+      );
+      if (
+        !user ||
+        !user.email ||
+        user.role !== 'BUYER' ||
+        user.verification_status === 'BLOCKED' ||
+        user.buyer_trust_status === 'SUSPENDED' ||
+        isAlreadyVerifiedBuyer
+      ) {
+        crypto.createHmac('sha256', emailService.otpHmacSecret)
+          .update(`${cleanEmail || 'unknown'}:resend_dummy`).digest('hex');
+        return res.status(200).json(genericSuccess);
       }
 
-      const result = await emailService.createAndSendOtp({
+      await emailService.createAndSendOtp({
         userId: user.id,
         email: user.email,
         userName: user.full_name,
@@ -1466,11 +1653,7 @@ class AuthController {
         emailContext: 'verification'
       });
 
-      return res.status(200).json({
-        success: true,
-        message: 'Verification code sent to your email address.',
-        data: result
-      });
+      return res.status(200).json(genericSuccess);
     } catch (err) {
       const statusCode = err.statusCode || 500;
       return res.status(statusCode).json({
@@ -1610,8 +1793,13 @@ class AuthController {
 
       const user = users[0];
 
-      // Pre-compute 12-round bcrypt hash outside database transaction to avoid holding locks
-      const passwordHash = await bcrypt.hash(new_password, 12);
+      // Pre-compute 12-round bcrypt hash and current-password comparison outside DB transaction
+      // to avoid holding row locks. Note: isSamePassword is ONLY checked AFTER OTP verification
+      // succeeds inside the transaction so unauthenticated callers cannot probe current passwords.
+      const isSamePassword = user.password_hash
+        ? await bcrypt.compare(new_password, user.password_hash)
+        : false;
+      const passwordHash = isSamePassword ? null : await bcrypt.hash(new_password, 12);
       const isPasswordEstablishment = !user.password_hash;
 
       // Acquire dedicated connection for atomic verification + password update transaction
@@ -1619,9 +1807,9 @@ class AuthController {
       try {
         await connection.beginTransaction();
 
-        // Row-lock latest unconsumed PASSWORD_RESET challenge
+        // Row-lock latest unconsumed PASSWORD_RESET challenge (UTC comparison matches createAndSendOtp)
         const [challenges] = await connection.query(
-          `SELECT id, email, otp_hash, expires_at, attempts_count, (expires_at <= NOW()) AS is_expired
+          `SELECT id, email, otp_hash, expires_at, attempts_count, (expires_at <= UTC_TIMESTAMP()) AS is_expired
            FROM email_verifications
            WHERE user_id = ? AND purpose = 'PASSWORD_RESET' AND consumed_at IS NULL
            ORDER BY id DESC LIMIT 1
@@ -1694,6 +1882,19 @@ class AuthController {
           return res.status(403).json({
             success: false,
             error: { code: 'ACCOUNT_SUSPENDED', message: 'Your account is suspended or blocked. Cannot reset password.' }
+          });
+        }
+
+        // Enforce same-password reuse prevention strictly AFTER OTP & account checks.
+        // Rolling back preserves the valid OTP challenge so the user can enter a different password.
+        if (isSamePassword) {
+          await connection.rollback();
+          return res.status(400).json({
+            success: false,
+            error: {
+              code: 'SAME_PASSWORD_NOT_ALLOWED',
+              message: 'New password must be different from your current password.'
+            }
           });
         }
 

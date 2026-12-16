@@ -343,6 +343,63 @@ class SafepayAdapter {
   }
 
   /**
+   * Normalizes a configured frontend base URL by trimming whitespace and stripping
+   * any trailing slashes while preserving legitimate origins/subpaths and the
+   * localhost development fallback.
+   */
+  normalizeFrontendBaseUrl(rawUrl = process.env.FRONTEND_URL, fallback = 'http://localhost:3000') {
+    const candidate = typeof rawUrl === 'string' ? rawUrl.trim() : '';
+    const isProd = process.env.NODE_ENV === 'production';
+    if (isProd) {
+      let parsed;
+      try {
+        parsed = new URL(candidate);
+      } catch {
+        const err = new Error('FRONTEND_URL must be an explicit valid https:// URL in production.');
+        err.code = 'INVALID_FRONTEND_URL';
+        err.statusCode = 500;
+        throw err;
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (parsed.protocol !== 'https:' || host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
+        const err = new Error('FRONTEND_URL must use https:// and cannot point to localhost/loopback in production.');
+        err.code = 'INVALID_FRONTEND_URL';
+        err.statusCode = 500;
+        throw err;
+      }
+      return candidate.replace(/\/+$/, '');
+    }
+    const base = candidate || fallback;
+    return base.replace(/\/+$/, '');
+  }
+
+  /**
+   * Resolves a return/cancel URL safely against the single canonical FRONTEND_URL origin.
+   * Any client-supplied URL targeting a non-canonical or external origin is ignored in favor
+   * of defaultReturnUrl (which is built from the canonical origin).
+   */
+  resolveSafeFrontendReturnUrl(candidateUrl, defaultReturnUrl, rawFrontendUrl = process.env.FRONTEND_URL) {
+    const canonicalBase = this.normalizeFrontendBaseUrl(rawFrontendUrl);
+    if (!candidateUrl || typeof candidateUrl !== 'string') {
+      return defaultReturnUrl;
+    }
+    const trimmed = candidateUrl.trim();
+    if (!trimmed) {
+      return defaultReturnUrl;
+    }
+    try {
+      const canonical = new URL(canonicalBase);
+      const parsed = new URL(trimmed);
+      if (parsed.origin === canonical.origin && parsed.protocol === canonical.protocol) {
+        return parsed.toString();
+      }
+    } catch {
+      // Malformed or relative/javascript URL — fall back to canonical defaultReturnUrl
+    }
+    return defaultReturnUrl;
+  }
+
+  /**
    * Builds the hosted V3 checkout URL (/embedded/ with source=hosted) for Safepay.
    * Note: /checkout/pay is V1-only and rejects V3 trackers with "Tracker is in an invalid state";
    * source=hosted on /embedded/ performs the full-page redirect back to redirect_url / cancel_url.

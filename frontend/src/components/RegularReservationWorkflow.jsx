@@ -158,7 +158,7 @@ export function RegularReservationWorkflow({reservation,onRefresh}){
          className="w-full border rounded-xl p-2.5 bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-xs text-[var(--text-primary)]"/>
      </label>
      <button type="button" onClick={convert} disabled={busy} className="landing-gradient-cta bg-[var(--brand-accent)] text-[#072a21] font-semibold rounded-xl px-4 py-2 text-xs shadow-xs hover:opacity-95 transition cursor-pointer">
-       {busy?'Creating Order…':'Create Order & Proceed to Payment'}
+       {busy?'Creating Order…':'Checkout'}
      </button>
    </div>}
    {createdOrder&&(

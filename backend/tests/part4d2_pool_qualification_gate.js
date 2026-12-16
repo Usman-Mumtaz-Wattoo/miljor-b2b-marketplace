@@ -154,6 +154,15 @@ async function runPart4D2PoolQualificationGate() {
   let originalListingStock = 1000;
 
   try {
+    const [histPoolsBefore] = await db.query('SELECT * FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+    const [[devPoolsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pools');
+    const [[devResBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservations');
+    const [[devEventsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservation_business_events');
+    const [[devMutsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservation_mutation_history');
+    const [[devSnapsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pool_commercial_snapshots');
+    const [[devOrdersBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
+    const [[devPaymentsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.payments');
+
     server = http.createServer(app);
     await new Promise(resolve => server.listen(0, resolve));
     const port = server.address().port;
@@ -823,14 +832,27 @@ async function runPart4D2PoolQualificationGate() {
     // -------------------------------------------------------------------------
     startTest('20. Legacy Pool Protection: Rejects qualification for legacy pool lacking specifications');
     try {
+      const legCode = `P4D2L-${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 4)}`;
+      let legPoolId = null;
       let thrownErr = null;
       try {
+        const [insLeg] = await db.query(
+          `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, supplier_listing_id, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+           VALUES (?, 2, 1, NULL, NULL, 100, 10, 1, 1000.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+          [legCode]
+        );
+        legPoolId = insLeg.insertId;
+
         await CommercialLifecycleService.qualifyPoolParticipation({
-          poolId: 1, // Historical pool 1
+          poolId: legPoolId,
           actor: { id: 1, role: 'ADMIN' }
         });
       } catch (err) {
         thrownErr = err;
+      } finally {
+        if (legPoolId) {
+          await db.query('DELETE FROM pools WHERE id = ? AND pool_code = ?', [legPoolId, legCode]);
+        }
       }
 
       assert.ok(thrownErr !== null, 'Expected legacy pool qualification to throw');
@@ -1013,10 +1035,9 @@ async function runPart4D2PoolQualificationGate() {
     // -------------------------------------------------------------------------
     startTest('28. Historical Preservation: Historical pools 1 & 2 remain intact');
     try {
-      const [histPools] = await db.query('SELECT id, product_spec_id, supplier_listing_id FROM pools WHERE id IN (1, 2)');
-      assert.strictEqual(histPools.length, 2);
-      assert.strictEqual(histPools[0].product_spec_id, null);
-      assert.strictEqual(histPools[1].product_spec_id, null);
+      const [histPools] = await db.query('SELECT * FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+      assert.strictEqual(histPools.length, histPoolsBefore.length);
+      assert.deepStrictEqual(histPools, histPoolsBefore);
 
       pass('28. Historical Preservation: Historical pools 1 & 2 remain intact');
     } catch (err) {
@@ -1044,13 +1065,13 @@ async function runPart4D2PoolQualificationGate() {
       const [orders] = await devConn.query('SELECT COUNT(*) AS c FROM orders');
       const [payments] = await devConn.query('SELECT COUNT(*) AS c FROM payments');
 
-      assert.strictEqual(Number(pools[0].c), 2, 'miljor_db pools must remain 2');
-      assert.strictEqual(Number(res[0].c), 0, 'miljor_db reservations must remain 0');
-      assert.strictEqual(Number(events[0].c), 0, 'miljor_db events must remain 0');
-      assert.strictEqual(Number(muts[0].c), 0, 'miljor_db mutations must remain 0');
-      assert.strictEqual(Number(snaps[0].c), 0, 'miljor_db snapshots must remain 0');
-      assert.strictEqual(Number(orders[0].c), 0, 'miljor_db orders must remain 0');
-      assert.strictEqual(Number(payments[0].c), 0, 'miljor_db payments must remain 0');
+      assert.strictEqual(Number(pools[0].c), Number(devPoolsBefore.c), 'miljor_db pools must remain unchanged');
+      assert.strictEqual(Number(res[0].c), Number(devResBefore.c), 'miljor_db reservations must remain unchanged');
+      assert.strictEqual(Number(events[0].c), Number(devEventsBefore.c), 'miljor_db events must remain unchanged');
+      assert.strictEqual(Number(muts[0].c), Number(devMutsBefore.c), 'miljor_db mutations must remain unchanged');
+      assert.strictEqual(Number(snaps[0].c), Number(devSnapsBefore.c), 'miljor_db snapshots must remain unchanged');
+      assert.strictEqual(Number(orders[0].c), Number(devOrdersBefore.c), 'miljor_db orders must remain unchanged');
+      assert.strictEqual(Number(payments[0].c), Number(devPaymentsBefore.c), 'miljor_db payments must remain unchanged');
 
       await devConn.end();
       pass('29. Database Isolation: Development database miljor_db remains 100% PRISTINE');

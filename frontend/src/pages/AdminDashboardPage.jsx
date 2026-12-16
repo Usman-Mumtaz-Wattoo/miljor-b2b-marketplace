@@ -71,10 +71,18 @@ export function AdminDashboardPage() {
   }
 
   const openRefunds = subRefunds.filter((rf) => rf.refund_status !== 'REFUNDED').length;
+  const activeEscrowCohorts = poolEscrows.filter((pe) =>
+    (pe.orders || []).some(
+      (o) =>
+        !['PREPARED', 'APPROVED', 'DISBURSED', 'COMPLETED'].includes(o.disbursement_status) &&
+        !['DISBURSEMENT_PREPARED', 'FULLY_DISBURSED'].includes(o.payable_status)
+    )
+  ).length;
+  const settledEscrowCohorts = Math.max(0, poolEscrows.length - activeEscrowCohorts);
 
   return (
     <AppShell title="Admin Console">
-      <main className="miljor-fade-up mx-auto max-w-6xl w-full min-w-0 px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <main className="miljor-fade-up mx-auto max-w-full w-full min-w-0 px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
             <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)]">
@@ -137,9 +145,9 @@ export function AdminDashboardPage() {
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-base font-semibold text-[var(--text-primary)]">Pool Escrow &amp; Cohort Payout Release</h2>
+              <h2 className="text-base font-semibold text-[var(--text-primary)]">Escrow</h2>
               <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                {poolEscrows.length} Active Cohort(s) · Open dedicated Escrow &amp; Payouts workspace to release payouts or assess refunds
+                {loading ? '…' : `${activeEscrowCohorts} Active · ${settledEscrowCohorts} Settled`} Cohort(s) · Open dedicated Escrow workspace to release payouts or assess refunds
               </p>
             </div>
             <ArrowRight className="w-4 h-4 text-[var(--text-muted)] group-hover:text-[var(--brand-accent)] transition-colors" />
@@ -182,7 +190,7 @@ export function AdminDashboardPage() {
               <div>
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">Subscriptions</h2>
                 <p className="text-xs text-[var(--text-secondary)] mt-0.5">
-                  {pendingSubs.length} pending approvals · {openRefunds} refunds
+                  {pendingSubs.length} pending approvals · {openRefunds} open refunds
                 </p>
               </div>
             </Link>

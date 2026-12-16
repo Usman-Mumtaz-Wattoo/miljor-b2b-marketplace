@@ -521,7 +521,7 @@ export function BuyerPoolCard({pool,serverTime,clusterId,onChange}){
                   <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
                     {flash
                       ? 'Starts a 15-minute stock hold. Safepay payment is completed separately.'
-                      : 'Reserving does not charge you; final offer and payment require separate confirmation.'}
+                      : 'Confirming starts a 20% commitment deposit via Safepay (held in escrow) to activate your slot. The remaining 80% balance is confirmed separately after pool qualification.'}
                   </p>
                   <div className="flex flex-col gap-2 pt-1">
                     <button

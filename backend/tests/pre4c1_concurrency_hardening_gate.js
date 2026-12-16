@@ -77,7 +77,8 @@ async function runPre4C1ConcurrencyGateTests() {
   const buyerToken = generateToken(5, 'BUYER', 'UNVERIFIED'); // Asif Khan
 
   // Snapshot initial state
-  const [poolsBefore] = await db.query('SELECT id, pool_code, status FROM pools WHERE id IN (1, 2)');
+  const [poolsBefore] = await db.query('SELECT id, pool_code, status FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+  const [poolsBeforeFull] = await db.query('SELECT * FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
 
   const createdPoolIds = [];
   const createdIdempotencyKeys = [];
@@ -116,50 +117,84 @@ async function runPre4C1ConcurrencyGateTests() {
     // 2. Two suppliers publishing competing pools against constrained inventory
     // -------------------------------------------------------------------------
     try {
-      // Create two draft pools by Supplier 1 referencing listing 1 (which has available_stock = 500)
-      // We will set target/capacity high enough that only one can publish, or test constrained stock.
-      // Let's create draft pool A with capacity 300, draft pool B with capacity 300. Available stock is 500.
-      const resA = await api('/api/v1/pools', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${supplier1Token}` },
-        body: {
-          product_id: 1, product_spec_id: 1, supplier_listing_id: 1,
-          target_qty: 150, supplier_min_qty: 50, buyer_min_qty: 5, max_capacity: 300, duration_days: 7,
-          price_tiers: [{ min_qty: 50, max_qty: 300, price_per_unit: 5000.00 }]
+      const t2Suffix = `${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 5)}`;
+      const t2ListingCode = `PRE4C1-T2-${t2Suffix}`;
+      let dispListingId = null;
+      const t2PoolIds = [];
+
+      try {
+        const [unusedSpecs] = await db.query(
+          `SELECT id, product_id FROM product_specifications
+           WHERE id NOT IN (
+             SELECT product_spec_id FROM supplier_listings
+             WHERE supplier_id = 2 AND product_spec_id IS NOT NULL
+           )
+           ORDER BY id ASC LIMIT 1`
+        );
+        assert.ok(unusedSpecs.length > 0, 'An unused product_specification must exist for disposable supplier 2 listing fixture');
+        const dispSpecId = unusedSpecs[0].id;
+        const dispProductId = unusedSpecs[0].product_id;
+
+        const [insListing] = await db.query(
+          `INSERT INTO supplier_listings
+             (listing_code, supplier_id, product_spec_id, available_stock, base_unit_price, pricing_unit, price_per_base_unit, currency, supplier_min_qty, buyer_min_qty, delivery_zones, delivery_fee_policy, fulfilment_lead_time_days, status)
+           VALUES (?, 2, ?, 500.00, 4800.00, 'bag', 192.0000, 'PKR', 20.00, 1.00, '["Gulberg"]', 'INCLUDED_IN_PRICE', 1, 'ACTIVE')`,
+          [t2ListingCode, dispSpecId]
+        );
+        dispListingId = insListing.insertId;
+
+        // Create two draft pools by Supplier 1 referencing disposable listing (available_stock = 500)
+        const resA = await api('/api/v1/pools', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supplier1Token}` },
+          body: {
+            product_id: dispProductId, product_spec_id: dispSpecId, supplier_listing_id: dispListingId,
+            target_qty: 150, supplier_min_qty: 50, buyer_min_qty: 5, max_capacity: 300, duration_days: 7,
+            price_tiers: [{ min_qty: 50, max_qty: 300, price_per_unit: 5000.00 }]
+          }
+        });
+        const resB = await api('/api/v1/pools', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supplier1Token}` },
+          body: {
+            product_id: dispProductId, product_spec_id: dispSpecId, supplier_listing_id: dispListingId,
+            target_qty: 150, supplier_min_qty: 50, buyer_min_qty: 5, max_capacity: 300, duration_days: 7,
+            price_tiers: [{ min_qty: 50, max_qty: 300, price_per_unit: 5000.00 }]
+          }
+        });
+
+        assert.strictEqual(resA.status, 201);
+        assert.strictEqual(resB.status, 201);
+        const poolAId = resA.body.data.pool.id;
+        const poolBId = resB.body.data.pool.id;
+        t2PoolIds.push(poolAId, poolBId);
+
+        // Publish pool A first (takes 300 out of 500 stock -> leaves 200 available)
+        const pubA = await api(`/api/v1/pools/${poolAId}/publish`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supplier1Token}` }
+        });
+        assert.strictEqual(pubA.status, 200);
+
+        // Now publish pool B (needs 300, but only 200 available -> must fail 409 INSUFFICIENT_STOCK_FOR_PUBLISHING)
+        const pubB = await api(`/api/v1/pools/${poolBId}/publish`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supplier1Token}` }
+        });
+        assert.strictEqual(pubB.status, 409);
+        assert.strictEqual(pubB.body.error.code, 'INSUFFICIENT_STOCK_FOR_PUBLISHING');
+
+        pass('2. Competing pools publishing against constrained listing inventory rejects second pool with 409 INSUFFICIENT_STOCK_FOR_PUBLISHING');
+      } finally {
+        for (const id of t2PoolIds) {
+          await db.query(`DELETE FROM supplier_inventory_allocations WHERE reference_id = ? AND allocation_type = 'REGULAR_POOL'`, [id]);
+          await db.query(`DELETE FROM pool_price_tiers WHERE pool_id = ?`, [id]);
+          await db.query(`DELETE FROM pools WHERE id = ?`, [id]);
         }
-      });
-      const resB = await api('/api/v1/pools', {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${supplier1Token}` },
-        body: {
-          product_id: 1, product_spec_id: 1, supplier_listing_id: 1,
-          target_qty: 150, supplier_min_qty: 50, buyer_min_qty: 5, max_capacity: 300, duration_days: 7,
-          price_tiers: [{ min_qty: 50, max_qty: 300, price_per_unit: 5000.00 }]
+        if (dispListingId) {
+          await db.query(`DELETE FROM supplier_listings WHERE id = ? AND listing_code = ?`, [dispListingId, t2ListingCode]);
         }
-      });
-
-      assert.strictEqual(resA.status, 201);
-      assert.strictEqual(resB.status, 201);
-      const poolAId = resA.body.data.pool.id;
-      const poolBId = resB.body.data.pool.id;
-      createdPoolIds.push(poolAId, poolBId);
-
-      // Publish pool A first (takes 300 out of 500 stock -> leaves 200 available)
-      const pubA = await api(`/api/v1/pools/${poolAId}/publish`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${supplier1Token}` }
-      });
-      assert.strictEqual(pubA.status, 200);
-
-      // Now publish pool B (needs 300, but only 200 available -> must fail 409 INSUFFICIENT_STOCK_FOR_PUBLISHING)
-      const pubB = await api(`/api/v1/pools/${poolBId}/publish`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${supplier1Token}` }
-      });
-      assert.strictEqual(pubB.status, 409);
-      assert.strictEqual(pubB.body.error.code, 'INSUFFICIENT_STOCK_FOR_PUBLISHING');
-
-      pass('2. Competing pools publishing against constrained listing inventory rejects second pool with 409 INSUFFICIENT_STOCK_FOR_PUBLISHING');
+      }
     } catch (e) { fail('2. Competing pool inventory constraint', e); }
 
     // -------------------------------------------------------------------------
@@ -404,8 +439,8 @@ async function runPre4C1ConcurrencyGateTests() {
     // 12. Duplicate or inconsistent normalized specification attributes rejection
     // -------------------------------------------------------------------------
     try {
-      // Trying to create a spec with invalid category or missing attributes
-      const res = await api('/api/v1/specifications', {
+      // Preserve retired POST /api/v1/specifications contract -> 409 SUPPLIER_OWNED_VARIANTS
+      const retiredRes = await api('/api/v1/specifications', {
         method: 'POST',
         headers: { Authorization: `Bearer ${supplier1Token}` },
         body: {
@@ -419,8 +454,51 @@ async function runPre4C1ConcurrencyGateTests() {
           attributes: { invalid_attribute_not_in_category: 'test' }
         }
       });
-      assert.strictEqual(res.status, 400);
-      pass('12. Inconsistent or unrecognized specification attributes rejected with 400');
+      assert.strictEqual(retiredRes.status, 409);
+      assert.strictEqual(retiredRes.body.error.code, 'SUPPLIER_OWNED_VARIANTS');
+
+      // Verify invalid/inconsistent attributes via active Package E2 supplier-owned SKU endpoint -> 400
+      const [famRows] = await db.query(
+        "SELECT id FROM catalog_product_families WHERE is_active = 1 AND approval_status = 'APPROVED' ORDER BY id ASC LIMIT 1"
+      );
+      assert.ok(famRows.length > 0, 'Approved catalog_product_families row must exist');
+      const t12Variety = `PRE4C1_T12_${Date.now().toString(36)}`;
+      let dispProductId = null;
+
+      try {
+        const prodRes = await api('/api/v1/catalog/supplier-products', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supplier1Token}` },
+          body: {
+            family_id: famRows[0].id,
+            variety: t12Variety,
+            is_unbranded: true,
+            processing_method: 'Aged'
+          }
+        });
+        assert.strictEqual(prodRes.status, 201);
+        dispProductId = prodRes.body.data.product.id;
+
+        const skuRes = await api('/api/v1/catalog/supplier-skus', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${supplier1Token}` },
+          body: {
+            supplier_product_id: dispProductId,
+            packaging_type: 'Jute Bag',
+            pack_size: -5,
+            pack_unit: 'invalid_unit',
+            purchasing_unit: 'bag',
+            sku_attributes: { invalid_attribute_not_in_category: 'test' }
+          }
+        });
+        assert.strictEqual(skuRes.status, 400);
+        pass('12. Retired spec endpoint returns 409 SUPPLIER_OWNED_VARIANTS and invalid SKU attributes rejected with 400');
+      } finally {
+        if (dispProductId) {
+          await db.query('DELETE FROM supplier_skus WHERE supplier_product_id = ?', [dispProductId]);
+          await db.query('DELETE FROM supplier_products WHERE id = ? AND supplier_id = 2 AND variety = ?', [dispProductId, t12Variety]);
+        }
+      }
     } catch (e) { fail('12. Duplicate/inconsistent spec attributes', e); }
 
     // -------------------------------------------------------------------------
@@ -469,13 +547,39 @@ async function runPre4C1ConcurrencyGateTests() {
     // 15. Historical pools surviving migration and regression checks
     // -------------------------------------------------------------------------
     try {
-      const [poolsNow] = await db.query('SELECT id, pool_code, status, product_spec_id, supplier_listing_id FROM pools WHERE id IN (1, 2)');
-      assert.strictEqual(poolsNow.length, 2);
-      assert.strictEqual(poolsNow[0].pool_code, 'MJ-POOL-0001');
-      assert.strictEqual(poolsNow[1].pool_code, 'MJ-POOL-0002');
-      assert.strictEqual(poolsNow[0].product_spec_id, null);
-      assert.strictEqual(poolsNow[1].product_spec_id, null);
-      pass('15. Historical pools 1 & 2 remain completely intact, unmutated, and valid throughout all tests');
+      // Verify pre-existing pools 1 & 2 remained completely unchanged against initial read-only snapshot
+      const [poolsNow] = await db.query('SELECT * FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
+      assert.strictEqual(poolsNow.length, poolsBeforeFull.length);
+      assert.deepStrictEqual(poolsNow, poolsBeforeFull);
+
+      // Verify historical unassigned-spec pool integrity using a disposable historical fixture
+      const [supRows] = await db.query("SELECT id FROM users WHERE role = 'SUPPLIER' ORDER BY id ASC LIMIT 1");
+      const [prodRows] = await db.query('SELECT id FROM products ORDER BY id ASC LIMIT 1');
+      assert.ok(supRows.length > 0 && prodRows.length > 0, 'Valid supplier and product must exist for historical fixture');
+      const histCode = `P4C1H-${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 5)}`;
+      let histPoolId = null;
+
+      try {
+        const [insHist] = await db.query(
+          `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, supplier_listing_id, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+           VALUES (?, ?, ?, NULL, NULL, 100, 10, 1, 1000.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+          [histCode, supRows[0].id, prodRows[0].id]
+        );
+        histPoolId = insHist.insertId;
+
+        const [histRows] = await db.query('SELECT id, pool_code, product_id, product_spec_id, supplier_listing_id FROM pools WHERE id = ?', [histPoolId]);
+        assert.strictEqual(histRows.length, 1);
+        assert.strictEqual(histRows[0].pool_code, histCode);
+        assert.strictEqual(Number(histRows[0].product_id), Number(prodRows[0].id));
+        assert.strictEqual(histRows[0].product_spec_id, null);
+        assert.strictEqual(histRows[0].supplier_listing_id, null);
+      } finally {
+        if (histPoolId) {
+          await db.query('DELETE FROM pools WHERE id = ? AND pool_code = ?', [histPoolId, histCode]);
+        }
+      }
+
+      pass('15. Existing pools 1 & 2 remained unmutated and disposable historical pool integrity verified');
     } catch (e) { fail('15. Historical pools survival', e); }
 
   } finally {

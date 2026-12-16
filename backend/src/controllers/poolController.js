@@ -12,6 +12,7 @@ const catalogRepository = require('../repositories/catalogRepository');
 const unitConversionService = require('../services/unitConversionService');
 const tierPricingService = require('../services/tierPricingService');
 const poolProgressService = require('../services/poolProgressService');
+const supplierReliabilityService = require('../services/supplierReliabilityService');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
 
@@ -1535,30 +1536,31 @@ class PoolController {
       // Fetch specification for unit conversion
       const spec = await productSpecificationRepo.findById(pool.product_spec_id, connection);
 
-      // Determine required stock in listing's pricing unit
-      const requiredCapacityUnits = pool.max_capacity !== null ? Number(pool.max_capacity) : Number(pool.target_qty);
-      let requiredStockInListingUnits = requiredCapacityUnits;
+      // Determine required stock in listing's canonical pricing unit using exact BigInt arithmetic
+      // and enforce DECIMAL(12,4) bounds before any allocation INSERT.
+      const inventoryAllocationService = require('../services/inventoryAllocationService');
+      const requiredCapacityRaw = pool.max_capacity !== null ? pool.max_capacity : pool.target_qty;
+      let requiredStockExact;
+      let listingUnit;
 
-      const poolUnit = unitConversionService.normalizeUnit(pool.pool_unit);
-      const listingUnit = unitConversionService.normalizeUnit(listing.pricing_unit);
-
-      if (poolUnit !== listingUnit) {
-        try {
-          requiredStockInListingUnits = unitConversionService.convertQuantity(
-            requiredCapacityUnits,
-            poolUnit,
-            listingUnit,
-            spec
-          );
-        } catch (convErr) {
-          await connection.rollback();
-          connection.release();
-          return res.status(400).json({
-            success: false,
-            error: { code: 'UNIT_CONVERSION_ERROR', message: convErr.message }
-          });
-        }
+      try {
+        const normalizedPoolStock = inventoryAllocationService.normalizeAllocationQuantityToListingUnit({
+          quantity: requiredCapacityRaw,
+          sourceUnit: pool.pool_unit,
+          listing,
+          spec
+        });
+        requiredStockExact = normalizedPoolStock.allocatedQty;
+        listingUnit = normalizedPoolStock.unit;
+      } catch (convErr) {
+        await connection.rollback();
+        connection.release();
+        return res.status(convErr.statusCode || 400).json({
+          success: false,
+          error: { code: convErr.code || 'UNIT_CONVERSION_ERROR', message: convErr.message }
+        });
       }
+      const requiredStockInListingUnits = requiredStockExact;
 
       // Check current active allocations
       const [allocRows] = await connection.query(
@@ -1581,9 +1583,8 @@ class PoolController {
       // Compare DECIMAL quantities exactly; binary floats can permit
       // a final fractional over-allocation at the capacity boundary.
       const exactDecimal = require('../services/exactDecimal');
-      let requiredStockExact, allocationSumExact, listingStockExact;
+      let allocationSumExact, listingStockExact;
       try {
-        requiredStockExact = exactDecimal.toCanonical(requiredStockInListingUnits, 4);
         allocationSumExact = exactDecimal.exactDecimalSum(allocRows.map(row => row.total_allocated), 4);
         listingStockExact = exactDecimal.toCanonical(listing.available_stock, 4);
       } catch (_) {
@@ -1736,7 +1737,23 @@ class PoolController {
         try { await connection.rollback(); } catch (rbErr) {}
         connection.release();
       }
-      console.error('Publish Pool Error:', error);
+      const status = error.statusCode || error.status || 500;
+      if (status >= 400 && status < 500) {
+        return res.status(status).json({
+          success: false,
+          error: {
+            code: error.code || 'POOL_PUBLISH_REJECTED',
+            message: error.message || 'Regular pool cannot be published.'
+          }
+        });
+      }
+      console.error('[PoolController:publishPool]', {
+        poolId: req.params?.id,
+        code: error.code || 'SERVER_ERROR',
+        errno: error.errno || null,
+        sqlState: error.sqlState || null,
+        message: error.message
+      });
       return res.status(500).json({
         success: false,
         error: { code: 'SERVER_ERROR', message: 'Failed to publish regular pool due to internal server error' }
@@ -1860,11 +1877,15 @@ class PoolController {
   }
 
   // ---------------------------------------------------------------------------
-  // ---------------------------------------------------------------------------
-  // PUT /api/v1/pools/:id/cancel  — Supplier or Admin cancels pool (OBS-60 Hardened)
-  // Path A: Safe pre-publication cancellation for DRAFT pools without allocations.
-  // Path B: Published/protected pools with committed inventory or buyer obligations
-  //         cannot be destructively cancelled through legacy route (admin cannot bypass).
+  // PUT /api/v1/pools/:id/cancel  — Supplier or Admin cancels pool (OBS-60 + R7 Hardened)
+  // Path A: Eligible DRAFT or ACTIVE pool with zero active buyer reservations and
+  //         zero outstanding order, payment, refund, deposit, hold, or fulfillment
+  //         obligations (CANCELLED / EXPIRED-only reservations are permitted when
+  //         all obligations are clear).
+  //         - DRAFT cancellation: no reliability penalty.
+  //         - Published ACTIVE supplier cancellation: records exactly one negative
+  //           reliability event in the same transaction.
+  // Path B: Protected/obligated pools cannot be cancelled (admin cannot bypass).
   // ---------------------------------------------------------------------------
   async cancelPool(req, res) {
     try {
@@ -1894,13 +1915,14 @@ class PoolController {
         }
 
         // 3. Status validation: ONLY DRAFT or ACTIVE pools may ever be considered for cancellation
+        // FULFILLING and all post-qualification/terminal statuses are strictly blocked (no admin bypass).
         if (!['DRAFT', 'ACTIVE'].includes(pool.status)) {
           await connection.rollback(); connection.release();
           return res.status(422).json({
             success: false,
             error: {
               code: 'PROTECTED_POOL_CANCELLATION_BLOCKED',
-              message: `Cannot cancel a pool with commercial status: ${pool.status}. Pools in '${pool.status}' have entered or completed commercial lifecycle and cannot be cancelled through legacy endpoints.`
+              message: `Cannot cancel a pool with commercial status: ${pool.status}. Pools in '${pool.status}' have entered or completed commercial lifecycle and cannot be cancelled.`
             }
           });
         }
@@ -1917,45 +1939,138 @@ class PoolController {
             success: false,
             error: {
               code: 'PROTECTED_POOL_CANCELLATION_BLOCKED',
-              message: `Cannot cancel pool: Authoritative commercial qualification snapshot(s) exist. Formal commercial settlement required.`
+              message: 'Cannot cancel pool: Authoritative commercial qualification snapshot(s) exist. Formal commercial settlement required.'
             }
           });
         }
 
-        // 5. Check for committed inventory allocations
+        // 5. Lock inventory allocation rows for this pool (R7: FOR UPDATE prevents race)
         const [allocRows] = await connection.query(
-          "SELECT * FROM supplier_inventory_allocations WHERE reference_id = ? AND allocation_type = 'REGULAR_POOL' AND status = 'COMMITTED'",
+          "SELECT id, status, allocated_qty, unit FROM supplier_inventory_allocations WHERE reference_id = ? AND allocation_type = 'REGULAR_POOL' FOR UPDATE",
           [id]
         );
-        const hasCommittedAllocation = allocRows.length > 0;
+        const committedAllocCount = allocRows.filter((r) => r.status === 'COMMITTED').length;
+        const fulfilledAllocCount = allocRows.filter((r) => r.status === 'FULFILLED').length;
+        const hasCommittedAllocation = committedAllocCount > 0;
 
-        // 6. Check for existing buyer reservations of any status
+        // 6. Lock and inspect all buyer reservations & deposit obligations for this pool
         const [resRows] = await connection.query(
-          "SELECT COUNT(*) AS total_count, " +
-          "SUM(CASE WHEN status IN ('RESERVED', 'CONFIRMED', 'PAID') THEN 1 ELSE 0 END) AS active_count, " +
-          "SUM(CASE WHEN status NOT IN ('RESERVED', 'CONFIRMED', 'PAID', 'CANCELLED', 'EXPIRED') THEN 1 ELSE 0 END) AS unknown_count " +
-          "FROM reservations WHERE pool_id = ?",
+          'SELECT id, status, deposit_status FROM reservations WHERE pool_id = ? FOR UPDATE',
           [id]
         );
-        const activeResCount = Number(resRows[0].active_count || 0);
-        const totalResCount = Number(resRows[0].total_count || 0);
-        const unknownResCount = Number(resRows[0].unknown_count || 0);
+        const ACTIVE_RES_STATUSES = new Set(['PENDING_DEPOSIT', 'RESERVED', 'CONFIRMED', 'PAID']);
+        const TERMINAL_RES_STATUSES = new Set(['CANCELLED', 'EXPIRED']);
+        const CLEAR_DEPOSIT_STATUSES = new Set(['NOT_REQUIRED', 'FORFEITED', 'REFUNDED']);
 
-        // PATH A: Safe pre-buyer cancellation (Zero buyer reservations of any status and status in DRAFT/ACTIVE)
-        // If pool is DRAFT or ACTIVE with 0 reservations and 0 snapshots, cancellation can proceed safely.
-        // If an inventory allocation exists, it is transitioned cleanly to RELEASED.
-        if (totalResCount === 0 && unknownResCount === 0) {
+        let activeResCount = 0;
+        let terminalResCount = 0;
+        let unknownResCount = 0;
+        let unresolvedDepositCount = 0;
+
+        for (const row of resRows) {
+          if (ACTIVE_RES_STATUSES.has(row.status)) {
+            activeResCount++;
+          } else if (TERMINAL_RES_STATUSES.has(row.status)) {
+            terminalResCount++;
+          } else {
+            unknownResCount++;
+          }
+
+          if (row.deposit_status && !CLEAR_DEPOSIT_STATUSES.has(row.deposit_status)) {
+            unresolvedDepositCount++;
+          }
+        }
+
+        // 7. Direct commercial, payment, refund, hold, and order obligation checks (R7)
+        const [[orderAgg]] = await connection.query(
+          `SELECT COUNT(*) AS cnt FROM orders
+           WHERE pool_id = ?
+             AND (
+               order_status <> 'CANCELLED'
+               OR payment_status IN ('PAYMENT_INITIATED', 'PAID', 'REFUND_PENDING')
+               OR fulfillment_status <> 'UNPAID'
+             )`,
+          [id]
+        );
+        const activeOrderCount = Number(orderAgg?.cnt || 0);
+
+        const [[paymentAgg]] = await connection.query(
+          `SELECT COUNT(*) AS cnt FROM payments p
+           WHERE (
+             p.order_id IN (SELECT id FROM orders WHERE pool_id = ?)
+             OR p.reservation_id IN (SELECT id FROM reservations WHERE pool_id = ?)
+           )
+           AND (
+             p.status IN ('CREATED', 'PENDING', 'PROCESSING', 'PAID', 'REFUND_PENDING', 'PARTIALLY_REFUNDED', 'DISPUTED')
+             OR (p.status = 'PAID' AND p.escrow_status = 'HELD_IN_ESCROW')
+           )`,
+          [id, id]
+        );
+        const unresolvedPaymentCount = Number(paymentAgg?.cnt || 0);
+
+        const [[refundAgg]] = await connection.query(
+          `SELECT COUNT(*) AS cnt FROM refund_obligations ro
+           WHERE ro.order_id IN (SELECT id FROM orders WHERE pool_id = ?)
+             AND ro.status NOT IN ('CONFIRMED', 'REJECTED')`,
+          [id]
+        );
+        const pendingRefundCount = Number(refundAgg?.cnt || 0);
+
+        const [[holdAgg]] = await connection.query(
+          `SELECT COUNT(*) AS cnt FROM regular_pool_payment_holds
+           WHERE pool_id = ?
+             AND status IN ('HELD', 'PAYMENT_PENDING', 'PAID', 'RECONCILIATION_REQUIRED')`,
+          [id]
+        );
+        const activeHoldCount = Number(holdAgg?.cnt || 0);
+
+        const isEligibleForCancellation =
+          activeResCount === 0 &&
+          unknownResCount === 0 &&
+          unresolvedDepositCount === 0 &&
+          activeOrderCount === 0 &&
+          unresolvedPaymentCount === 0 &&
+          pendingRefundCount === 0 &&
+          activeHoldCount === 0 &&
+          fulfilledAllocCount === 0;
+
+        // PATH A: Eligible cancellation (zero active reservations; CANCELLED/EXPIRED-only allowed
+        // when all order, payment, refund, deposit, hold, and fulfillment obligations are clear)
+        if (isEligibleForCancellation) {
+          let releasedAllocations = 0;
           if (hasCommittedAllocation) {
-            await connection.query(
-              "UPDATE supplier_inventory_allocations SET status = 'RELEASED', updated_at = NOW() WHERE reference_id = ? AND allocation_type = 'REGULAR_POOL'",
+            const [relResult] = await connection.query(
+              `UPDATE supplier_inventory_allocations
+               SET status = 'RELEASED', updated_at = NOW()
+               WHERE reference_id = ?
+                 AND allocation_type = 'REGULAR_POOL'
+                 AND status = 'COMMITTED'`,
               [id]
             );
+            releasedAllocations = Number(relResult?.affectedRows || 0);
           }
 
           await connection.query(
             "UPDATE pools SET status = 'CANCELLED', closed_at = NOW(), supplier_confirmation_notes = ?, updated_at = NOW() WHERE id = ?",
-            [reason || 'Cancelled with zero buyer obligations', id]
+            [reason || 'Cancelled with zero active buyer obligations', id]
           );
+
+          // R7: Record negative supplier reliability event atomically for published ACTIVE cancellations only.
+          // DRAFT cancellations do NOT record a penalty. Any write failure rolls back the cancellation.
+          const reliabilityResult = await supplierReliabilityService.recordPublishedPoolCancellationEvent(connection, {
+            supplierId: pool.supplier_id,
+            referenceType: 'REGULAR_POOL',
+            referenceId: pool.id,
+            actorId: actor_id,
+            actorRole: actor_role,
+            previousStatus: pool.status,
+            reason: reason || null,
+            metadata: {
+              pool_code: pool.pool_code,
+              terminal_reservations_count: terminalResCount,
+              released_allocations: releasedAllocations
+            }
+          });
 
           await connection.query(
             `INSERT INTO system_audit_logs (actor_id, actor_role, action, entity_name, entity_id, previous_value, new_value)
@@ -1967,8 +2082,10 @@ class PoolController {
               JSON.stringify({ status: pool.status }),
               JSON.stringify({
                 status: 'CANCELLED',
-                released_allocation: hasCommittedAllocation,
-                reason: reason || 'Cancelled with zero buyer obligations'
+                released_allocation: releasedAllocations > 0,
+                released_allocations_count: releasedAllocations,
+                reliability_event_recorded: Boolean(reliabilityResult.recorded),
+                reason: reason || 'Cancelled with zero active buyer obligations'
               })
             ]
           );
@@ -1979,27 +2096,48 @@ class PoolController {
           return res.status(200).json({
             success: true,
             message: 'Pool cancelled successfully and any committed inventory released.',
-            data: { pool_id: parseInt(id, 10), status: 'CANCELLED' }
+            data: {
+              pool_id: parseInt(id, 10),
+              status: 'CANCELLED',
+              released_allocations: releasedAllocations,
+              reliability_event_recorded: Boolean(reliabilityResult.recorded)
+            }
           });
         }
 
-        // PATH B: Protected Pool with Buyer Reservations
-        // Cancellation is strictly blocked to protect buyer demand and prevent uncoordinated mass-cancellation.
+        // PATH B: Protected Pool with Active Buyer Reservations or Commercial/Financial Obligations
         await connection.rollback();
         connection.release();
 
-        let blockReason = activeResCount > 0 || totalResCount > 0 ? 'RESERVED_POOL_CANCELLATION_BLOCKED' : 'PROTECTED_POOL_CANCELLATION_BLOCKED';
-        let blockMessage = 'Cannot cancel published pool through legacy endpoint. ';
+        const blockReason = (activeResCount > 0 || unknownResCount > 0)
+          ? 'RESERVED_POOL_CANCELLATION_BLOCKED'
+          : 'PROTECTED_POOL_CANCELLATION_BLOCKED';
+        let blockMessage = 'Cannot cancel pool while buyer or commercial obligations remain. ';
         if (activeResCount > 0) {
           blockMessage += `${activeResCount} active buyer reservation(s) exist. `;
         }
-        if (hasCommittedAllocation) {
-          blockMessage += 'Committed supplier inventory allocation exists. ';
-        }
         if (unknownResCount > 0) {
-          blockMessage += 'Reservations with unknown commercial obligations exist. ';
+          blockMessage += 'Reservations with unrecognized commercial status exist. ';
         }
-        blockMessage += 'Commercial settlement, buyer notification, and formal inventory de-allocation workflow is required.';
+        if (unresolvedDepositCount > 0) {
+          blockMessage += `${unresolvedDepositCount} unresolved buyer deposit obligation(s) exist. `;
+        }
+        if (activeOrderCount > 0) {
+          blockMessage += `${activeOrderCount} active or paid buyer order(s) exist. `;
+        }
+        if (unresolvedPaymentCount > 0) {
+          blockMessage += `${unresolvedPaymentCount} unresolved payment obligation(s) exist. `;
+        }
+        if (pendingRefundCount > 0) {
+          blockMessage += `${pendingRefundCount} pending refund obligation(s) exist. `;
+        }
+        if (activeHoldCount > 0) {
+          blockMessage += `${activeHoldCount} active payment hold(s) exist. `;
+        }
+        if (fulfilledAllocCount > 0) {
+          blockMessage += 'Fulfilled inventory allocation(s) exist. ';
+        }
+        blockMessage += 'Commercial settlement, buyer notification, and formal resolution are required.';
 
         return res.status(422).json({
           success: false,
@@ -2009,6 +2147,11 @@ class PoolController {
             details: {
               pool_status: pool.status,
               active_reservations: activeResCount,
+              unresolved_deposits: unresolvedDepositCount,
+              active_orders: activeOrderCount,
+              unresolved_payments: unresolvedPaymentCount,
+              pending_refunds: pendingRefundCount,
+              active_payment_holds: activeHoldCount,
               has_committed_allocation: hasCommittedAllocation
             }
           }
@@ -2019,7 +2162,16 @@ class PoolController {
         throw err;
       }
     } catch (error) {
-      return res.status(500).json({ success: false, error: { code: 'SERVER_ERROR', message: error.message } });
+      console.error('[PoolController:cancelPool] unexpected error:', {
+        poolId: req.params?.id,
+        actorId: req.user?.id,
+        code: error?.code,
+        message: error?.message
+      });
+      return res.status(500).json({
+        success: false,
+        error: { code: 'SERVER_ERROR', message: 'Unable to cancel pool at this time.' }
+      });
     }
   }
 

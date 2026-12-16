@@ -1,6 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation, useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
+import { getMobileAuthBgConfig } from '../components/auth/AuthHeroPanel';
 import { Logo } from '../components/ui/Logo';
 import { Button } from '../components/ui/Button';
 import { Input } from '../components/ui/Input';
@@ -11,6 +13,8 @@ export const VerifyEmailPage = () => {
   const location = useLocation();
   const navigate = useNavigate();
   const { verifyEmail, resendOtp } = useAuth();
+  const { isDark } = useTheme();
+  const mobileBg = getMobileAuthBgConfig('verify-email', isDark);
 
   const initialEmail = location.state?.email || new URLSearchParams(location.search).get('email') || '';
   const [email, setEmail] = useState(initialEmail);
@@ -34,6 +38,21 @@ export const VerifyEmailPage = () => {
     setOtp(val);
   };
 
+  const resolveSafeDestination = () => {
+    const rawPath = location.state?.from?.pathname;
+    if (
+      typeof rawPath === 'string' &&
+      rawPath.startsWith('/') &&
+      !rawPath.startsWith('//') &&
+      !rawPath.startsWith('/admin') &&
+      !rawPath.startsWith('/supplier') &&
+      !['/login', '/register', '/verify-email', '/forgot-password'].includes(rawPath)
+    ) {
+      return rawPath;
+    }
+    return '/pools';
+  };
+
   const handleVerify = async (e) => {
     e.preventDefault();
     setError(null);
@@ -54,9 +73,9 @@ export const VerifyEmailPage = () => {
 
     setLoading(true);
     try {
-      await verifyEmail({ email: email.trim(), otp: otp.trim() });
+      await verifyEmail({ email: email.trim().toLowerCase(), otp: otp.trim() });
       toast.success('Email verified successfully. Welcome to MilJor!');
-      navigate('/pools', { replace: true });
+      navigate(resolveSafeDestination(), { replace: true });
     } catch (err) {
       const msg = err.response?.data?.error?.message || err.message || 'Verification failed';
       setError(msg);
@@ -90,8 +109,27 @@ export const VerifyEmailPage = () => {
       className="min-h-[calc(100vh-5rem)] flex items-center justify-center p-4 sm:p-6 lg:p-8 transition-colors duration-300 relative overflow-hidden"
       style={{ background: 'var(--bg-auth)' }}
     >
+      {/* Mobile-only (< lg): Transparent page-specific procurement image over untouched original var(--bg-auth) */}
       <div
-        className="w-full max-w-md p-6 sm:p-8 rounded-3xl border auth-box-enhanced miljor-fade-up flex flex-col gap-5 relative z-10 miljor-auth-stagger"
+        className="lg:hidden absolute inset-0 z-0 pointer-events-none select-none overflow-hidden"
+        aria-hidden="true"
+      >
+        <picture className="block w-full h-full">
+          {mobileBg.webpSrc && <source srcSet={mobileBg.webpSrc} type="image/webp" />}
+          <img
+            src={mobileBg.src}
+            alt=""
+            className="w-full h-full object-cover"
+            style={{
+              opacity: mobileBg.opacity,
+              objectPosition: mobileBg.objectPosition,
+            }}
+          />
+        </picture>
+      </div>
+
+      <div
+        className="w-full max-w-[clamp(26rem,34vw,80rem)] p-6 sm:p-8 rounded-3xl border auth-box-enhanced miljor-fade-up flex flex-col gap-5 relative z-10 miljor-auth-stagger"
       >
         {/* Top Branding */}
         <div className="flex flex-col items-center text-center">
@@ -189,7 +227,7 @@ export const VerifyEmailPage = () => {
             fullWidth
             className="mt-2"
           >
-            Verify & Continue
+            Verify
           </Button>
         </form>
 
@@ -200,6 +238,7 @@ export const VerifyEmailPage = () => {
         >
           <Link
             to="/login"
+            state={{ email: email.trim().toLowerCase() }}
             className="inline-flex items-center gap-1.5 font-semibold hover:underline"
             style={{ color: 'var(--text-secondary)' }}
           >

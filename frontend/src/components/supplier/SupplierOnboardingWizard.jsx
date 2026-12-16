@@ -206,7 +206,7 @@ export const SupplierOnboardingWizard = ({ initialProfile, onProfileUpdated }) =
           { num: 1, label: 'Business Identity', icon: Building2 },
           { num: 2, label: 'Lahore Facilities', icon: MapPin },
           { num: 3, label: 'Settlement Payouts', icon: CreditCard },
-          { num: 4, label: 'Review & Submit', icon: ShieldCheck },
+          { num: 4, label: 'Review', icon: ShieldCheck },
         ].map((s) => {
           const Icon = s.icon;
           const isActive = step === s.num;
@@ -510,7 +510,7 @@ export const SupplierOnboardingWizard = ({ initialProfile, onProfileUpdated }) =
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-xs">
             <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] space-y-1.5">
-              <span className="font-semibold text-[var(--text-primary)] block">Business & Contact</span>
+              <span className="font-semibold text-[var(--text-primary)] block">Business</span>
               <p className="text-[var(--text-secondary)]"><strong className="text-[var(--text-primary)]">Name:</strong> {formData.business_name || '—'}</p>
               <p className="text-[var(--text-secondary)]"><strong className="text-[var(--text-primary)]">Type:</strong> {formData.business_type || '—'}</p>
               <p className="text-[var(--text-secondary)]"><strong className="text-[var(--text-primary)]">Contact Person:</strong> {formData.contact_person_name || '—'}</p>
@@ -518,7 +518,7 @@ export const SupplierOnboardingWizard = ({ initialProfile, onProfileUpdated }) =
             </div>
 
             <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] space-y-1.5">
-              <span className="font-semibold text-[var(--text-primary)] block">Facilities & Tax</span>
+              <span className="font-semibold text-[var(--text-primary)] block">Facilities</span>
               <p className="text-[var(--text-secondary)]"><strong className="text-[var(--text-primary)]">Service Area:</strong> {formData.lahore_service_area || '—'}</p>
               <p className="text-[var(--text-secondary)]"><strong className="text-[var(--text-primary)]">Warehouse:</strong> {formData.warehouse_address || '—'}</p>
               <p className="text-[var(--text-secondary)]"><strong className="text-[var(--text-primary)]">NTN:</strong> {formData.tax_ntn || 'Not provided'}</p>

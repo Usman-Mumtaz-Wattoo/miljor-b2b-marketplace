@@ -232,7 +232,7 @@ function validateEnvironment(env = process.env) {
       errors.push('FRONTEND_URL must be a valid https:// URL in production.');
     } else {
       const host = new URL(frontendUrl).hostname.toLowerCase();
-      if (host === 'localhost' || host === '127.0.0.1') {
+      if (host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '[::1]') {
         errors.push('FRONTEND_URL cannot point to localhost in production.');
       }
     }

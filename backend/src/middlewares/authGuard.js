@@ -89,7 +89,7 @@ const protect = async (req, res, next) => {
     // Real-time account status check against database
     // Prevents suspended/blocked users from using unexpired 7-day tokens
     const [userRows] = await db.query(
-      `SELECT id, role, is_verified, verification_status, buyer_trust_status
+      `SELECT id, email, role, is_verified, verification_status, buyer_trust_status
        FROM users WHERE id = ?`,
       [decoded.id]
     );
@@ -110,6 +110,23 @@ const protect = async (req, res, next) => {
         error: {
           code: 'ACCOUNT_SUSPENDED',
           message: 'Your account has been suspended or blocked. Please contact MilJor support.'
+        }
+      });
+    }
+
+    // Option A: Strict Buyer Email Verification — reject unverified Buyer sessions on protected APIs
+    if (liveUser.role === 'BUYER' && (!liveUser.is_verified || liveUser.verification_status === 'UNVERIFIED')) {
+      if (decoded.sid) {
+        try {
+          await sessionService.revokeSession(decoded.sid, 'EMAIL_NOT_VERIFIED');
+        } catch (_) {}
+      }
+      return res.status(403).json({
+        success: false,
+        error: {
+          code: 'EMAIL_NOT_VERIFIED',
+          email: liveUser.email || null,
+          message: 'Please verify your email address to continue.'
         }
       });
     }

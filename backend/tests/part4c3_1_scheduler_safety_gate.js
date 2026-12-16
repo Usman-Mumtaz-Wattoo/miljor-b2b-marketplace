@@ -23,6 +23,7 @@
 
 process.env.NODE_ENV = 'test';
 require('dotenv').config();
+const { ReservationDepositService } = require('../src/services/reservationDepositService');
 
 const assert = require('assert');
 const http = require('http');
@@ -203,6 +204,30 @@ async function runPart4C31SchedulerSafetyGate() {
     testResId = resCreate.body.data.reservation.id;
     createdReservationIds.push(testResId);
 
+    // Verify 20% mocked Safepay deposit so reservation is active RESERVED before scheduler/expiry tests
+    const depAmount = Number(resCreate.body.data.reservation.deposit_amount);
+    let mockPaid4c31 = false;
+    const mockClient4c31 = {
+      createV3Session: async () => ({ trackerToken: `track_4c31_${testResId}`, rawResponse: { state: 'TRACKER_STARTED' } }),
+      createPassportToken: async () => 'tbt_4c31_test',
+      fetchTracker: async (token) => ({
+        data: { token, state: mockPaid4c31 ? 'PAID' : 'TRACKER_STARTED', amount: depAmount, transaction: mockPaid4c31 ? { amount: depAmount, currency: 'PKR', tracker: token } : null }
+      })
+    };
+    await ReservationDepositService.initiateDepositCheckout({
+      reservationId: testResId,
+      actor: { id: 5, role: 'BUYER' },
+      idempotencyKey: `DEP-4C31-${testResId}-${Date.now()}`,
+      mockClient: mockClient4c31
+    });
+    mockPaid4c31 = true;
+    const paid4c31 = await ReservationDepositService.reconcileDepositPayment({
+      reservationId: testResId,
+      actor: { id: 5, role: 'BUYER' },
+      mockClient: mockClient4c31
+    });
+    assert.strictEqual(paid4c31.status, 'RESERVED');
+
     // =========================================================================
     // SECTION 1: OBS-41 FAIL-CLOSED SCHEDULER CONTAINMENT (TESTS 1 - 6)
     // =========================================================================
@@ -263,8 +288,8 @@ async function runPart4C31SchedulerSafetyGate() {
     // TEST 5: No premature refund or ledger mutation
     startTest('5. No premature refund or ledger mutation');
     try {
-      const [payRows] = await db.query("SELECT COUNT(*) AS total FROM payments WHERE reservation_id = ?", [testResId]);
-      assert.strictEqual(Number(payRows[0].total), 0, 'Zero payment records must exist');
+      const [payRows] = await db.query("SELECT COUNT(*) AS total FROM payments WHERE reservation_id = ? AND status IN ('REFUND_PENDING', 'REFUNDED', 'PARTIALLY_REFUNDED')", [testResId]);
+      assert.strictEqual(Number(payRows[0].total), 0, 'Zero premature refund payments must exist');
 
       const [ledgerRows] = await db.query(
         "SELECT COUNT(*) AS total FROM platform_ledger pl JOIN payments p ON pl.payment_id = p.id WHERE p.reservation_id = ?",
@@ -423,6 +448,9 @@ async function runPart4C31SchedulerSafetyGate() {
     // Fixture cleanup
     try {
       if (createdReservationIds.length > 0) {
+        await db.query('DELETE FROM payment_attempts WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
+        await db.query('DELETE FROM payments WHERE reservation_id IN (?)', [createdReservationIds]);
+        await db.query('DELETE FROM reservation_events WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
         await db.query('DELETE FROM reservation_mutation_history WHERE reservation_id IN (?)', [createdReservationIds]);
         await db.query('DELETE FROM reservation_business_events WHERE reservation_id IN (?)', [createdReservationIds]);
         await db.query('DELETE FROM reservations WHERE id IN (?)', [createdReservationIds]);

@@ -278,7 +278,7 @@ export const AdminVerificationPage = () => {
           transform: translateY(0);
         }
       `}</style>
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+      <div className="w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-5 border-b border-[var(--border-subtle)]">
           <div>
@@ -488,7 +488,7 @@ export const AdminVerificationPage = () => {
 
                         <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-1">
                           <span className="font-semibold text-[var(--text-muted)] flex items-center gap-1.5">
-                            <MapPin className="w-3.5 h-3.5 text-[var(--brand-accent)]" /> Logistics &amp; Location
+                            <MapPin className="w-3.5 h-3.5 text-[var(--brand-accent)]" /> Logistics
                           </span>
                           <p className="font-medium text-[var(--text-primary)] truncate">
                             Area: {s.lahore_service_area || s.area || 'All Lahore'}
@@ -500,7 +500,7 @@ export const AdminVerificationPage = () => {
 
                         <div className="p-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] space-y-1">
                           <span className="font-semibold text-[var(--text-muted)] flex items-center gap-1.5">
-                            <CreditCard className="w-3.5 h-3.5 text-[var(--brand-accent)]" /> Banking &amp; Tax
+                            <CreditCard className="w-3.5 h-3.5 text-[var(--brand-accent)]" /> Banking
                           </span>
                           <p className="font-medium text-[var(--text-primary)] truncate">
                             {s.bank_name || 'No Bank'} • {s.bank_account_title || 'N/A'}
@@ -713,7 +713,7 @@ export const AdminVerificationPage = () => {
             <form onSubmit={handleSubmitRejection} className="space-y-4 text-xs">
               <div>
                 <label className="font-semibold block mb-1">
-                  Rejection Reason / Guidance <span className="text-red-500">*</span>
+                  Reason <span className="text-red-500">*</span>
                 </label>
                 <textarea
                   rows={4}

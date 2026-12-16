@@ -92,6 +92,21 @@ export function activateRegisterExactPreview() {
       height: 14px !important;
     }
 
+    @media (max-width: 1023px) {
+      html[data-mj-exact] [data-mj-checklist] {
+        flex-wrap: nowrap !important;
+        gap: 0 2px !important;
+        padding: 8px 0 2px !important;
+      }
+      html[data-mj-exact] [data-mj-checklist] > div {
+        gap: 2px !important;
+      }
+      html[data-mj-exact] [data-mj-checklist] svg {
+        width: 9px !important;
+        height: 9px !important;
+      }
+    }
+
     html:not(.dark)[data-mj-exact] [data-mj-checklist] svg.lucide-check {
       color: #A77C39 !important;
       stroke: #A77C39 !important;

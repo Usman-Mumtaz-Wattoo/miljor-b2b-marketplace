@@ -157,6 +157,10 @@ async function runDisputeGate() {
   let preparingOrderId = null;
 
   try {
+    const [[devOrdersBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
+    const [[devPaymentsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.payments');
+    const [[devDisputesBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.order_disputes');
+
     // -------------------------------------------------------------------------
     // SECTION 1: Fixture Setup
     // -------------------------------------------------------------------------
@@ -443,6 +447,7 @@ async function runDisputeGate() {
       order_id: deliveredOrderId,
       category: 'SHORT_QUANTITY',
       description: 'Attempting to claim 90 more bags exceeding total order quantity',
+      reported_quantity: 10.00,
       disputed_quantity: 90.00
     });
     assert.strictEqual(overlapRes.status, 422);
@@ -748,9 +753,9 @@ async function runDisputeGate() {
     const [devOrders] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
     const [devPayments] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.payments');
     const [devDisputes] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.order_disputes');
-    assert.strictEqual(Number(devOrders[0].c), 0);
-    assert.strictEqual(Number(devPayments[0].c), 0);
-    assert.strictEqual(Number(devDisputes[0].c), 0);
+    assert.strictEqual(Number(devOrders[0].c), Number(devOrdersBefore.c));
+    assert.strictEqual(Number(devPayments[0].c), Number(devPaymentsBefore.c));
+    assert.strictEqual(Number(devDisputes[0].c), Number(devDisputesBefore.c));
     pass('Database Isolation: Development database miljor_db remains 100% PRISTINE (0 orders, 0 payments, 0 disputes)');
 
   } catch (err) {

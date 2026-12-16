@@ -66,7 +66,7 @@ export const Drawer = ({
         {/* Drawer Header: MilJor Monogram Logo replaces Cross Icon. Clicking Logo closes drawer! */}
         <div
           style={{ borderColor: 'var(--border-sidebar, var(--border-subtle))' }}
-          className="h-14 sm:h-16 px-4 border-b flex items-center justify-between"
+          className="h-14 px-4 border-b flex items-center justify-between"
         >
           <button
             type="button"

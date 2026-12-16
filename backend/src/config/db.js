@@ -42,17 +42,19 @@ pool.pool.on('connection', (connection) => {
   }
 });
 
-// Test Database Connection (bounded startup probe; /health/ready remains the authoritative live probe)
-pool.getConnection()
-  .then(connection => {
-    updateLastKnownState('CONNECTED', null);
-    console.log(`✅ MySQL Database connected successfully to ${dbName}!`);
-    connection.release();
-  })
-  .catch(err => {
-    updateLastKnownState('DISCONNECTED', err?.code || 'DB_CONNECT_ERROR');
-    console.error('❌ Database Connection Failed:', err.message);
-  });
+// Test Database Connection (bounded startup probe on CLI; skip eager cold-start probe on Vercel serverless)
+if (process.env.VERCEL !== '1') {
+  pool.getConnection()
+    .then(connection => {
+      updateLastKnownState('CONNECTED', null);
+      console.log(`✅ MySQL Database connected successfully to ${dbName}!`);
+      connection.release();
+    })
+    .catch(err => {
+      updateLastKnownState('DISCONNECTED', err?.code || 'DB_CONNECT_ERROR');
+      console.error('❌ Database Connection Failed:', err.message);
+    });
+}
 
 pool.getConnectionState = () => ({ ...connectionState });
 

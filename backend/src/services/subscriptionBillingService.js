@@ -185,16 +185,19 @@ class SubscriptionBillingService {
         tbtToken = null;
       }
 
-      const safeOrigin = frontendOrigin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(frontendOrigin).trim())
+      const isProd = process.env.NODE_ENV === 'production';
+      const safeOrigin = !isProd && frontendOrigin && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(String(frontendOrigin).trim())
         ? String(frontendOrigin).trim().replace(/\/+$/, '')
         : null;
-      const defaultBase = safeOrigin || process.env.FRONTEND_URL || 'http://localhost:5173';
+      const defaultBase = safeOrigin || safepayAdapter.normalizeFrontendBaseUrl();
+      const defaultRedirectUrl = `${defaultBase}/supplier/subscription?payment_status=verify&tracker=${encodeURIComponent(trackerToken)}`;
+      const defaultCancelUrl = `${defaultBase}/supplier/subscription?payment_status=cancelled&order_code=${encodeURIComponent(orderCode)}`;
       const checkoutUrl = safepayAdapter.constructV3CheckoutUrl({
         trackerToken,
         orderCode,
         tbtToken,
-        redirectUrl: redirectUrl || `${defaultBase}/supplier/subscription?payment_status=verify&tracker=${encodeURIComponent(trackerToken)}`,
-        cancelUrl: cancelUrl || `${defaultBase}/supplier/subscription?payment_status=cancelled&order_code=${encodeURIComponent(orderCode)}`,
+        redirectUrl: safepayAdapter.resolveSafeFrontendReturnUrl(redirectUrl, defaultRedirectUrl, defaultBase),
+        cancelUrl: safepayAdapter.resolveSafeFrontendReturnUrl(cancelUrl, defaultCancelUrl, defaultBase),
         webhooks: true,
       });
 
@@ -310,14 +313,15 @@ class SubscriptionBillingService {
           try {
             freshTbt = await safepayAdapter.createPassportToken({ mockClient });
           } catch {}
-          const safeOrigin = redirectUrl ? null : null;
-          const defaultBase = process.env.FRONTEND_URL || 'http://localhost:3000';
+          const defaultBase = safepayAdapter.normalizeFrontendBaseUrl();
+          const defaultRedirectUrl = `${defaultBase}/supplier/subscription?payment_status=verify&tracker=${encodeURIComponent(verifyRes.payment.tracker_token)}`;
+          const defaultCancelUrl = `${defaultBase}/supplier/subscription?payment_status=cancelled&order_code=${encodeURIComponent(verifyRes.payment.order_code)}`;
           activeUrl = safepayAdapter.constructV3CheckoutUrl({
             trackerToken: verifyRes.payment.tracker_token,
             orderCode: verifyRes.payment.order_code,
             tbtToken: freshTbt,
-            redirectUrl: redirectUrl || `${defaultBase}/supplier/subscription?payment_status=verify&tracker=${encodeURIComponent(verifyRes.payment.tracker_token)}`,
-            cancelUrl: cancelUrl || `${defaultBase}/supplier/subscription?payment_status=cancelled&order_code=${encodeURIComponent(verifyRes.payment.order_code)}`,
+            redirectUrl: safepayAdapter.resolveSafeFrontendReturnUrl(redirectUrl, defaultRedirectUrl, defaultBase),
+            cancelUrl: safepayAdapter.resolveSafeFrontendReturnUrl(cancelUrl, defaultCancelUrl, defaultBase),
             webhooks: true,
           });
           await db.query(`UPDATE subscription_payments SET checkout_url = ?, updated_at = NOW() WHERE id = ?`, [activeUrl, verifyRes.payment.id]);

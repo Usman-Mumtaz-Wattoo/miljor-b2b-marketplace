@@ -96,7 +96,7 @@ export const SupplierPublicProfilePage = () => {
   if (loading) {
     return (
       <AppShell title="Supplier Profile">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
+        <div className="w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
           <Skeleton className="h-48 rounded-2xl" />
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             {[1, 2, 3].map((n) => <Skeleton key={n} className="h-20 rounded-2xl" />)}
@@ -130,7 +130,7 @@ export const SupplierPublicProfilePage = () => {
 
   return (
     <AppShell title={supplier.business_name}>
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
+      <div className="w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
         <Link
           to="/suppliers"
           className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--brand-accent)] transition-colors"
@@ -204,7 +204,7 @@ export const SupplierPublicProfilePage = () => {
         </Card>
 
         {/* Quiet-Luxury Key Metrics Strip */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <Card className="px-5 py-4 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl flex items-center justify-between">
             <div>
               <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">Active Offers</p>
@@ -232,6 +232,23 @@ export const SupplierPublicProfilePage = () => {
             </div>
             <div className="w-9 h-9 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--brand-accent)]">
               <Clock className="w-4 h-4" />
+            </div>
+          </Card>
+
+          <Card className="px-5 py-4 bg-[var(--bg-card)] border-[var(--border-subtle)] rounded-2xl flex items-center justify-between">
+            <div className="min-w-0">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[var(--text-muted)]">Pool Cancellations</p>
+              <p className={`text-xl font-bold tabular-nums mt-0.5 ${supplier.reliability?.published_cancellations_count > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-primary)]'}`}>
+                {supplier.reliability ? `${supplier.reliability.published_cancellations_count} (${Number(supplier.reliability.cancellation_rate_percent || 0).toFixed(1)}%)` : '0 (0.0%)'}
+              </p>
+              <p className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
+                {supplier.reliability?.total_published_pools_count > 0
+                  ? `of ${supplier.reliability.total_published_pools_count} published ${supplier.reliability.total_published_pools_count === 1 ? 'pool' : 'pools'}`
+                  : 'No published cancellations'}
+              </p>
+            </div>
+            <div className="w-9 h-9 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] flex items-center justify-center text-[var(--brand-accent)] shrink-0">
+              <CheckCircle2 className="w-4 h-4" />
             </div>
           </Card>
         </div>

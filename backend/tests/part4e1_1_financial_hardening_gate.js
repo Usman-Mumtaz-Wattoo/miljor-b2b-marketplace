@@ -50,7 +50,7 @@ function generateToken(userId, role, status = 'VERIFIED') {
 
 const buyer1Token = generateToken(5, 'BUYER', 'VERIFIED');
 const buyer2Token = generateToken(6, 'BUYER', 'VERIFIED');
-const competitorBuyerToken = generateToken(7, 'BUYER', 'VERIFIED');
+const competitorBuyerToken = generateToken(6, 'BUYER', 'VERIFIED');
 const suspendedBuyerToken = generateToken(8, 'BUYER', 'SUSPENDED');
 
 let testServer = null;
@@ -279,6 +279,13 @@ async function runSuite() {
   }
 
   try {
+    const [[testOrdersBefore]] = await db.query('SELECT COUNT(*) as cnt FROM orders');
+    const [[testPaymentsBefore]] = await db.query('SELECT COUNT(*) as cnt FROM payments');
+    const [[prodPoolsBefore]] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.pools');
+    const [[prodResBefore]] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.reservations');
+    const [[prodOrdersBefore]] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.orders');
+    const [[prodSnapshotsBefore]] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.pool_commercial_snapshots');
+
     // Start HTTP server on dynamic port
     await new Promise((resolve) => {
       testServer = app.listen(0, () => {
@@ -579,11 +586,11 @@ async function runSuite() {
       await db.query("UPDATE users SET buyer_trust_status = 'CONTACT_VERIFIED' WHERE id = 5");
     }
 
-    // Test 21: Zero live orders, zero payment sessions, zero ledger entries created
+    // Test 21: Zero new orders or payment sessions created
     const [orderCount] = await db.query('SELECT COUNT(*) as cnt FROM orders');
     const [paymentCount] = await db.query('SELECT COUNT(*) as cnt FROM payments');
-    assert.strictEqual(orderCount[0].cnt, 0, 'Zero orders must exist in test db');
-    assert.strictEqual(paymentCount[0].cnt, 0, 'Zero payments must exist in test db');
+    assert.strictEqual(Number(orderCount[0].cnt), Number(testOrdersBefore.cnt), 'Zero new orders must be created in test db');
+    assert.strictEqual(Number(paymentCount[0].cnt), Number(testPaymentsBefore.cnt), 'Zero new payments must be created in test db');
     recordPass('Financial safety: Zero live orders, payment intents, or ledger mutations created');
 
     // Test 22: miljor_db remains 100% PRISTINE
@@ -591,10 +598,10 @@ async function runSuite() {
     const [prodRes] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.reservations');
     const [prodOrders] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.orders');
     const [prodSnapshots] = await db.query('SELECT COUNT(*) as cnt FROM miljor_db.pool_commercial_snapshots');
-    assert.strictEqual(prodPools[0].cnt, 2, 'miljor_db pools must remain 2');
-    assert.strictEqual(prodRes[0].cnt, 0, 'miljor_db reservations must remain 0');
-    assert.strictEqual(prodOrders[0].cnt, 0, 'miljor_db orders must remain 0');
-    assert.strictEqual(prodSnapshots[0].cnt, 0, 'miljor_db snapshots must remain 0');
+    assert.strictEqual(Number(prodPools[0].cnt), Number(prodPoolsBefore.cnt), 'miljor_db pools must remain unchanged');
+    assert.strictEqual(Number(prodRes[0].cnt), Number(prodResBefore.cnt), 'miljor_db reservations must remain unchanged');
+    assert.strictEqual(Number(prodOrders[0].cnt), Number(prodOrdersBefore.cnt), 'miljor_db orders must remain unchanged');
+    assert.strictEqual(Number(prodSnapshots[0].cnt), Number(prodSnapshotsBefore.cnt), 'miljor_db snapshots must remain unchanged');
     recordPass('Database isolation: miljor_db is 100% PRISTINE');
 
   } catch (err) {

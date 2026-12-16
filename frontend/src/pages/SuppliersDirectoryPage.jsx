@@ -6,6 +6,7 @@ import { Card } from '../components/ui/Card';
 import { Skeleton } from '../components/ui/Skeleton';
 import { SupplierVerificationBadge } from '../components/supplier/SupplierVerificationBadge';
 import suppliersApi from '../api/suppliers';
+import { fetchWithNavCache, getCachedValue } from '../utils/navCache';
 
 const formatCount = (count, singular, plural) => {
   const n = Number(count || 0);
@@ -27,17 +28,24 @@ const formatServiceArea = (area = '') => {
 };
 
 export const SuppliersDirectoryPage = () => {
-  const [loading, setLoading] = useState(true);
-  const [suppliers, setSuppliers] = useState([]);
+  const cachedSuppliers = getCachedValue('public:suppliers', 30000);
+  const initialSuppliers = Array.isArray(cachedSuppliers?.data?.suppliers) ? cachedSuppliers.data.suppliers : null;
+  const [loading, setLoading] = useState(!initialSuppliers);
+  const [suppliers, setSuppliers] = useState(() => initialSuppliers || []);
   const [searchQuery, setSearchQuery] = useState('');
-  const [verifiedOnly, setVerifiedOnly] = useState(false);
+  const [verifiedOnly, setVerifiedOnly] = useState(true);
 
   useEffect(() => {
     let active = true;
     const load = async () => {
       try {
-        setLoading(true);
-        const data = await suppliersApi.listPublicSuppliers();
+        const current = getCachedValue('public:suppliers', 30000);
+        if (!Array.isArray(current?.data?.suppliers)) setLoading(true);
+        const data = await fetchWithNavCache(
+          'public:suppliers',
+          () => suppliersApi.listPublicSuppliers(),
+          { ttlMs: 30000 }
+        );
         if (active) {
           setSuppliers(Array.isArray(data?.suppliers) ? data.suppliers : []);
         }
@@ -67,12 +75,12 @@ export const SuppliersDirectoryPage = () => {
 
   return (
     <AppShell title="Suppliers">
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
+      <div className="w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 space-y-6">
         {/* Header */}
         <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4 pb-2 border-b border-[var(--border-subtle)]">
           <div>
             <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[var(--brand-accent)]">
-              Verified Wholesale Network
+              {verifiedOnly ? 'Verified Wholesale Network' : 'All Registered Suppliers'}
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-semibold tracking-tight text-[var(--text-primary)] mt-1">
               Wholesale Suppliers

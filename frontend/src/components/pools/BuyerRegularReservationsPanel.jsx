@@ -130,7 +130,7 @@ export function BuyerRegularReservationsPanel(){
         {r.status!=='PENDING_DEPOSIT'&&(
           <button type="button" onClick={()=>setActiveOffer(current=>current===r.id?null:r.id)}
             className="text-xs px-3 py-1.5 border rounded-xl border-[var(--brand-accent)] text-[var(--brand-accent)] hover:bg-[var(--brand-accent)]/10 font-semibold transition cursor-pointer">
-            {activeOffer===r.id?'Hide final offer':'Review final offer / commitment'}
+            {activeOffer===r.id?'Hide final offer':'Review'}
           </button>
         )}
         {r.permissions?.can_cancel&&<button type="button" disabled={busy===r.id}

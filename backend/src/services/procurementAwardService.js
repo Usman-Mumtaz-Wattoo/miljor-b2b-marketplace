@@ -9,6 +9,8 @@ const exact=require('./exactDecimal');
 const feeService=require('./feeService');
 const matching=require('./procurementMatchingService');
 const {buildAwardPreview}=require('./procurementAwardPolicy');
+const unitConversionService=require('./unitConversionService');
+const inventoryAllocationService=require('./inventoryAllocationService');
 
 const fail=(code,message,statusCode=400)=>Object.assign(new Error(message),{code,statusCode});
 const id=(raw,label)=>{
@@ -252,19 +254,20 @@ class ProcurementAwardService{
           const current=byListing.get(line.supplier_listing_id);
           if(current&&current.supplier_id!==group.supplier_id)
             throw fail('LISTING_OWNER_MISMATCH','A listing belongs to one supplier.',409);
-          const joined=current?exact.exactDecimalSum([current.quantity,line.quantity],4):
-            exact.toCanonical(line.quantity,4);
+          const entries=current?current.entries.concat([{quantity:exact.toCanonical(line.quantity,4),unit:line.unit}]):
+            [{quantity:exact.toCanonical(line.quantity,4),unit:line.unit}];
           byListing.set(line.supplier_listing_id,{
-            supplier_id:group.supplier_id,quantity:joined,
+            supplier_id:group.supplier_id,entries,
             purchasing_unit:line.unit,supplier_sku_id:line.supplier_sku_id,
             product_spec_id:line.product_spec_id
           });
         }
       }
+      const listingMeta=new Map();
       for(const [listingId,needed] of [...byListing.entries()].sort((a,b)=>a[0]-b[0])){
         const [listings]=await conn.query(
           `SELECT sl.id,sl.supplier_id,sl.status,sl.currency,sl.available_stock,
-            sl.buyer_min_qty,sl.supplier_sku_id,sl.product_spec_id,
+            sl.pricing_unit,sl.buyer_min_qty,sl.supplier_sku_id,sl.product_spec_id,
             sk.purchasing_unit,sk.pack_size,sk.pack_unit,sk.status AS sku_status,
             ps.approval_status,ps.lifecycle_status,ps.is_active
            FROM supplier_listings sl
@@ -274,22 +277,34 @@ class ProcurementAwardService{
            WHERE sl.id=? FOR UPDATE`,[listingId]
         );
         const listing=listings[0];
-        const listingUnit=String(listing?.purchasing_unit||'').toLowerCase();
-        const listingPackUnit=String(listing?.pack_unit||'').toLowerCase();
-        const unitMatches=Boolean(listing && (
-          listingUnit===needed.purchasing_unit ||
-          (listingPackUnit===needed.purchasing_unit && Number(listing.pack_size)>0)
-        ));
         if(!listing||Number(listing.supplier_id)!==needed.supplier_id||
           listing.status!=='ACTIVE'||listing.currency!=='PKR'||
           listing.sku_status!=='PUBLISHED'||Number(listing.is_active)!==1||
           listing.approval_status!=='APPROVED'||listing.lifecycle_status!=='PUBLISHED'||
           Number(listing.supplier_sku_id)!==needed.supplier_sku_id||
-          Number(listing.product_spec_id)!==needed.product_spec_id||
-          !unitMatches)
+          Number(listing.product_spec_id)!==needed.product_spec_id)
           throw fail('LISTING_REAPPROVAL_REQUIRED',
             'Physical SKU, listing or moderation changed before acceptance.',409);
-        if(!exact.exactDecimalGte(needed.quantity,listing.buyer_min_qty,4))
+        const spec={
+          supplier_sku_id:listing.supplier_sku_id,
+          pack_size:listing.pack_size,
+          pack_unit:listing.pack_unit,
+          purchasing_unit:listing.purchasing_unit
+        };
+        let canonicalNeededQty='0.0000';
+        let canonicalListingUnit=null;
+        for(const entry of needed.entries){
+          const normalized=inventoryAllocationService.normalizeAllocationQuantityToListingUnit({
+            quantity:entry.quantity,
+            sourceUnit:entry.unit,
+            listing,
+            spec
+          });
+          canonicalListingUnit=normalized.unit;
+          canonicalNeededQty=exact.exactDecimalSum([canonicalNeededQty,normalized.allocatedQty],4);
+        }
+        listingMeta.set(listingId,{listing,spec,unit:canonicalListingUnit});
+        if(!exact.exactDecimalGte(canonicalNeededQty,listing.buyer_min_qty,4))
           throw fail('BELOW_BUYER_MINIMUM','Quantity below supplier minimum.',409);
         const [allocations]=await conn.query(
           `SELECT unit,allocated_qty AS qty
@@ -297,14 +312,11 @@ class ProcurementAwardService{
            WHERE supplier_listing_id=? AND status IN ('PENDING','COMMITTED')
            FOR UPDATE`,[listingId]
         );
-        if(allocations.some(x=>{
-          const u=String(x.unit).toLowerCase();
-          return u!==needed.purchasing_unit && u!==listingUnit;
-        }))
+        if(allocations.some(x=>unitConversionService.normalizeUnit(x.unit)!==canonicalListingUnit))
           throw fail('INVENTORY_ALLOCATION_UNIT_MISMATCH',
             'Unreconciled B4/B5 listing unit blocks B6 allocation.',409);
         const committed=exact.exactDecimalSum(
-          allocations.map(x=>x.qty).concat([needed.quantity]),4
+          allocations.map(x=>x.qty).concat([canonicalNeededQty]),4
         );
         if(!exact.exactDecimalGte(listing.available_stock,committed,4))
           throw fail('SHARED_INVENTORY_EXHAUSTED',
@@ -377,9 +389,16 @@ class ProcurementAwardService{
              line.unit,line.unit_price,line.subtotal,
              JSON.stringify(line.supplier_sku_snapshot)]
           );
+          const meta=listingMeta.get(line.supplier_listing_id);
+          const normalizedLine=inventoryAllocationService.normalizeAllocationQuantityToListingUnit({
+            quantity:line.quantity,
+            sourceUnit:line.unit,
+            listing:meta.listing,
+            spec:meta.spec
+          });
           const sum=byOrderListing.get(line.supplier_listing_id)||'0.0000';
           byOrderListing.set(line.supplier_listing_id,
-            exact.exactDecimalSum([sum,line.quantity],4));
+            exact.exactDecimalSum([sum,normalizedLine.allocatedQty],4));
         }
         for(const [listingId,qty] of byOrderListing){
           await conn.query(
@@ -388,7 +407,7 @@ class ProcurementAwardService{
               allocated_qty,unit,status)
              VALUES (?,'ORDER_DIRECT',?,?,?,'PENDING')`,
             [listingId,orderId,qty,
-             byListing.get(listingId).purchasing_unit]
+             listingMeta.get(listingId).unit]
           );
         }
         orderSummary.push({order_id:orderId,order_code:code,

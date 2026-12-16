@@ -14,6 +14,7 @@ import { SupplierOnboardingWizard } from '../components/supplier/SupplierOnboard
 import { SupplierBusinessProfileEditor } from '../components/supplier/SupplierBusinessProfileEditor';
 import SupplierDeliverySettingsForm from '../components/delivery/SupplierDeliverySettingsForm';
 import supplierApi from '../api/supplier';
+import apiClient from '../api/client';
 import {
   Building2,
   Truck,
@@ -24,48 +25,34 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import { toast } from 'react-toastify';
+import {
+  getCanonicalPlanName,
+  formatPlanMonthlyPrice,
+  normalizeSubscriptionPlan,
+  extractSubscriptionEntitlements,
+  resolveSupplierFeeDisplay,
+} from '../utils/subscriptionPlans';
 
 const TABS = [
   { id: 'onboarding', label: 'Business Profile', icon: Building2 },
-  { id: 'delivery', label: 'Delivery & Hubs', icon: Truck },
-  { id: 'subscription', label: 'Plan & Limits', icon: Layers },
+  { id: 'delivery', label: 'Delivery', icon: Truck },
+  { id: 'subscription', label: 'Plan', icon: Layers },
 ];
 
-const PLANS = [
-  {
-    id: 'STARTER',
-    name: 'Starter',
-    price: '0 PKR',
-    features: [
-      '4 active product families',
-      'Multiple variants per family',
-      'Clustered Lahore delivery',
-      '2.50% transaction fee',
-    ],
-  },
-  {
-    id: 'GROWTH',
-    name: 'Growth',
-    price: 'Enterprise',
-    features: [
-      '13 active product families',
-      'Priority pool publishing',
-      'Express delivery cutoffs',
-      '1.50% transaction fee',
-    ],
-  },
-  {
-    id: 'BUSINESS',
-    name: 'Business',
-    price: 'Custom',
-    features: [
-      '25 active product families',
-      'Dedicated account manager',
-      'Custom settlement schedule',
-      '1.00% transaction fee',
-    ],
-  },
-];
+const PLAN_EXTRA_FEATURES = {
+  STARTER: [
+    'Multiple variants per family',
+    'Standard marketplace access',
+  ],
+  GROWTH: [
+    'Priority pool publishing',
+    'Expanded wholesale visibility',
+  ],
+  BUSINESS: [
+    'Highest catalog family quota',
+    'Priority commercial support',
+  ],
+};
 
 export const SupplierProfilePage = () => {
   const { user, isAuthenticated } = useAuth();
@@ -73,6 +60,10 @@ export const SupplierProfilePage = () => {
 
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState(null);
+  const [entitlements, setEntitlements] = useState(null);
+  const [entitlementsError, setEntitlementsError] = useState(false);
+  const [plans, setPlans] = useState([]);
+  const [plansError, setPlansError] = useState(false);
   const [activeTab, setActiveTab] = useState('onboarding');
   const [error, setError] = useState(null);
 
@@ -80,8 +71,33 @@ export const SupplierProfilePage = () => {
     try {
       setLoading(true);
       setError(null);
-      const res = await supplierApi.getProfile();
-      setProfile(res.data.profile);
+      setEntitlementsError(false);
+      setPlansError(false);
+      const [profileRes, subRes, plansRes] = await Promise.allSettled([
+        supplierApi.getProfile(),
+        apiClient.get('/supplier/subscription'),
+        apiClient.get('/supplier/subscription/plans'),
+      ]);
+      if (profileRes.status === 'fulfilled') {
+        setProfile(profileRes.value.data.profile);
+      } else {
+        throw profileRes.reason;
+      }
+      const parsedEntitlements = subRes.status === 'fulfilled'
+        ? extractSubscriptionEntitlements(subRes.value?.data?.data)
+        : null;
+      if (parsedEntitlements) {
+        setEntitlements(parsedEntitlements);
+      } else {
+        setEntitlements(null);
+        setEntitlementsError(true);
+      }
+      if (plansRes.status === 'fulfilled' && Array.isArray(plansRes.value?.data?.data?.plans)) {
+        setPlans(plansRes.value.data.data.plans.map(normalizeSubscriptionPlan));
+      } else {
+        setPlans([]);
+        setPlansError(true);
+      }
     } catch (err) {
       console.error('Failed to load supplier profile:', err);
       setError(err.response?.data?.error?.message || err.message || 'Could not load profile');
@@ -108,7 +124,7 @@ export const SupplierProfilePage = () => {
   if (loading) {
     return (
       <AppShell title="Supplier Profile">
-        <div className="max-w-5xl mx-auto space-y-6">
+        <div className="w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
           <Skeleton className="h-32 w-full rounded-2xl" />
           <Skeleton className="h-96 w-full rounded-2xl" />
         </div>
@@ -119,7 +135,7 @@ export const SupplierProfilePage = () => {
   if (error && !profile) {
     return (
       <AppShell title="Supplier Profile">
-        <div className="max-w-5xl mx-auto">
+        <div className="w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
           <Card className="p-8 bg-[var(--bg-card)] border-[var(--border-subtle)] text-center space-y-4">
             <AlertCircle className="w-6 h-6 mx-auto text-rose-500" />
             <div className="space-y-1">
@@ -162,7 +178,7 @@ export const SupplierProfilePage = () => {
 
   return (
     <AppShell title="Supplier Profile">
-      <div className="miljor-fade-up max-w-5xl mx-auto space-y-6">
+      <div className="miljor-fade-up w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         {/* Profile Header */}
         <Card
           className="p-6 sm:p-7 bg-[var(--bg-card)] border-[var(--border-default)] rounded-3xl"
@@ -201,13 +217,19 @@ export const SupplierProfilePage = () => {
               <div className="px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] text-center flex-1 sm:flex-initial">
                 <span className="text-[10px] text-[var(--text-muted)] block uppercase tracking-wider">Plan</span>
                 <span className="text-xs font-semibold text-[var(--text-primary)]">
-                  {profile?.subscription_plan || 'STARTER'}
+                  {getCanonicalPlanName(entitlements?.plan_code || profile?.subscription_plan)}
                 </span>
               </div>
               <div className="px-3.5 py-2 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-default)] text-center flex-1 sm:flex-initial">
                 <span className="text-[10px] text-[var(--text-muted)] block uppercase tracking-wider">Fee</span>
                 <span className="text-xs font-semibold tabular-nums text-[var(--text-primary)]">
-                  {profile?.transaction_fee_percent ?? '2.5'}%
+                  {resolveSupplierFeeDisplay({
+                    entitlements,
+                    plans,
+                    fallbackPlanCode: profile?.subscription_plan,
+                    loading,
+                    error: entitlementsError && plansError,
+                  })}
                 </span>
               </div>
               <Button
@@ -215,7 +237,7 @@ export const SupplierProfilePage = () => {
                 onClick={() => navigate('/supplier/catalog')}
                 className="text-xs whitespace-nowrap shrink-0"
               >
-                Catalog &amp; Offers
+                Catalog
               </Button>
             </div>
           </div>
@@ -227,6 +249,42 @@ export const SupplierProfilePage = () => {
                 <span className="font-semibold text-[var(--text-primary)] mr-1.5">{statusNotice.title}.</span>
                 {statusNotice.text}
               </p>
+            </div>
+          )}
+
+          {profile?.reliability && (
+            <div className="mt-4 pt-4 border-t border-[var(--border-subtle)] flex flex-wrap items-center justify-between gap-3 text-xs">
+              <div className="space-y-0.5">
+                <p className="font-semibold text-[var(--text-primary)]">
+                  Pool Cancellation &amp; Reliability Record
+                </p>
+                <p className="text-[var(--text-secondary)]">
+                  {profile.reliability.has_cancellation_impact
+                    ? `Published pool cancellations are visible on your public supplier profile.${
+                        profile.reliability.last_cancelled_at
+                          ? ` Last cancellation: ${new Date(profile.reliability.last_cancelled_at).toLocaleDateString()}.`
+                          : ''
+                      }`
+                    : 'No published pool cancellations recorded. Unpublished draft cancellations do not affect reliability.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-2.5 shrink-0">
+                <div className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] text-center">
+                  <span className="text-[10px] text-[var(--text-muted)] block uppercase tracking-wider">Cancelled Pools</span>
+                  <span className={`text-xs font-semibold tabular-nums ${profile.reliability.published_cancellations_count > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-primary)]'}`}>
+                    {profile.reliability.published_cancellations_count}
+                  </span>
+                </div>
+                <div className="px-3 py-1.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] text-center">
+                  <span className="text-[10px] text-[var(--text-muted)] block uppercase tracking-wider">Cancellation Rate</span>
+                  <span className={`text-xs font-semibold tabular-nums ${profile.reliability.published_cancellations_count > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-[var(--text-primary)]'}`}>
+                    {Number(profile.reliability.cancellation_rate_percent || 0).toFixed(1)}%
+                  </span>
+                  <span className="text-[10px] text-[var(--text-muted)] block tabular-nums">
+                    of {profile.reliability.total_published_pools_count} published
+                  </span>
+                </div>
+              </div>
             </div>
           )}
         </Card>
@@ -298,12 +356,23 @@ export const SupplierProfilePage = () => {
               </p>
             </div>
 
+            {plansError || plans.length === 0 ? (
+              <div className="p-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs text-[var(--text-secondary)]">
+                Subscription plan pricing is currently unavailable. Please refresh or open the Subscription page.
+              </div>
+            ) : (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {PLANS.map((plan) => {
-                const isCurrent = profile?.subscription_plan === plan.id;
+              {plans.map((plan) => {
+                const currentCode = String(entitlements?.plan_code || profile?.subscription_plan || '').toUpperCase();
+                const isCurrent = currentCode === plan.plan_code;
+                const features = [
+                  `${plan.max_active_families} active product families`,
+                  ...(PLAN_EXTRA_FEATURES[plan.plan_code] || []),
+                  `${plan.transaction_fee_pct}% supplier transaction fee`,
+                ];
                 return (
                   <div
-                    key={plan.id}
+                    key={plan.plan_code}
                     className={`p-5 rounded-xl border transition-colors ${
                       isCurrent
                         ? 'border-[var(--brand-accent)] bg-[var(--bg-surface)]'
@@ -311,18 +380,23 @@ export const SupplierProfilePage = () => {
                     }`}
                   >
                     <div className="flex items-center justify-between mb-2">
-                      <span className="font-semibold text-sm text-[var(--text-primary)]">{plan.name}</span>
+                      <span className="font-semibold text-sm text-[var(--text-primary)]">{plan.canonical_name}</span>
                       {isCurrent && (
                         <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--brand-accent)]">
                           Current
                         </span>
                       )}
                     </div>
-                    <div className="text-xl font-bold tabular-nums text-[var(--text-primary)] mb-4">
-                      {plan.price}
+                    <div className="flex items-baseline gap-1 mb-4">
+                      <span className="text-xl font-bold tabular-nums text-[var(--text-primary)]">
+                        {formatPlanMonthlyPrice(plan.monthly_price_pkr)}
+                      </span>
+                      <span className="text-xs text-[var(--text-muted)]">
+                        {plan.monthly_price_pkr === 0 ? '/ Free' : '/ month'}
+                      </span>
                     </div>
                     <ul className="text-xs text-[var(--text-secondary)] space-y-2">
-                      {plan.features.map((feat) => (
+                      {features.map((feat) => (
                         <li key={feat} className="flex items-center gap-2">
                           <Check className="w-3.5 h-3.5 shrink-0 text-[var(--brand-accent)]" />
                           <span>{feat}</span>
@@ -333,6 +407,7 @@ export const SupplierProfilePage = () => {
                 );
               })}
             </div>
+            )}
           </Card>
         )}
       </div>

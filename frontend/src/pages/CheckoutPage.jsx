@@ -195,7 +195,7 @@ export function CheckoutPage() {
 
   return (
     <AppShell>
-      <div className="p-4 sm:p-6 lg:p-8 max-w-6xl mx-auto space-y-8">
+      <div className="p-4 sm:p-6 lg:p-8 w-full max-w-full mx-auto space-y-8">
         {/* Navigation & Breadcrumb */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
           <div className="flex items-center gap-3">
@@ -251,7 +251,7 @@ export function CheckoutPage() {
               <CheckCircle2 className="w-6 h-6 text-emerald-600 dark:text-emerald-400 shrink-0" />
               <div>
                 <h3 className="text-sm font-semibold text-emerald-900 dark:text-emerald-200">
-                  Payment Verified & Held in Escrow
+                  Verified
                 </h3>
                 <p className="text-xs text-emerald-700 dark:text-emerald-300 mt-0.5">
                   This order has already been funded. The supplier has been authorized to prepare and dispatch your batch.
@@ -589,7 +589,7 @@ export function CheckoutPage() {
                   className="block text-center text-xs py-2 hover:underline transition"
                   style={{ color: 'var(--text-muted)' }}
                 >
-                  Cancel & Return to Orders
+                  Cancel
                 </Link>
               </div>
 

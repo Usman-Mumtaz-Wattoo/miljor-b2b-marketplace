@@ -1010,6 +1010,16 @@ async function runGate() {
       });
       assert.strictEqual(joinRes.status, 201, JSON.stringify(joinRes.body));
 
+      const resStatus = joinRes.body.data?.reservation?.status;
+      const resId = joinRes.body.data?.reservation?.id;
+      if (resStatus === 'PENDING_DEPOSIT' && resId) {
+        // PENDING_DEPOSIT must contribute 0 eligible demand until deposit is verified (R9-A invariant)
+        const pendingSnap = (await api(`/api/v1/pools/${draftPoolId}`)).body.data.pool;
+        assert.strictEqual(Number(pendingSnap.current_qty), 0);
+        // Simulate verified deposit promotion to RESERVED in miljor_test_db
+        await db.query("UPDATE reservations SET status = 'RESERVED', deposit_status = 'PAID' WHERE id = ?", [resId]);
+      }
+
       const afterJoin = await api(`/api/v1/pools/${draftPoolId}`);
       assert.strictEqual(afterJoin.status, 200);
       const pSnap = afterJoin.body.data.pool;

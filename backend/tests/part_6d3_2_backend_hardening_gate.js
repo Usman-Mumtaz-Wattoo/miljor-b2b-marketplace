@@ -81,6 +81,9 @@ async function runGate() {
       database: 'miljor_db'
     });
 
+    const [[{ uCountBefore }]] = await devDb.query('SELECT COUNT(*) as uCountBefore FROM users');
+    const [[{ poolCountBefore }]] = await devDb.query('SELECT COUNT(*) as poolCountBefore FROM pools');
+
     await new Promise((resolve, reject) => {
       serverInstance = app.listen(TEST_PORT, (err) => {
         if (err) return reject(err);
@@ -261,12 +264,47 @@ async function runGate() {
     // TEST 3: Pickup Discovery Decoupling & Mode Availability (Part 4 & 5)
     // -------------------------------------------------------------------------
     console.log('▶ Test 3: Pickup Discovery Decoupling & Mode Availability...');
+    const [famRowsC] = await testDb.query(
+      "SELECT id, category_id, default_product_id FROM catalog_product_families WHERE is_active = 1 AND approval_status = 'APPROVED' ORDER BY id ASC LIMIT 1"
+    );
+    const famIdC = famRowsC[0].id;
+    const catIdC = famRowsC[0].category_id;
+    const prodIdC = famRowsC[0].default_product_id || 1;
+    const catSfxC = Date.now().toString(36);
+    const [spInsC] = await testDb.query(
+      `INSERT INTO supplier_products (product_code, supplier_id, category_id, family_id, legacy_product_id, title, variety, product_identity_hash, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PUBLISHED')`,
+      [`PRD-6D32-${catSfxC}`.slice(0, 24), supplierId, catIdC, famIdC, prodIdC, `6D32 Product ${catSfxC}`, `6D32Var_${catSfxC}`, `6d32_pid_${catSfxC}`]
+    );
+    const supProdIdC = spInsC.insertId;
+    const [skuInsC] = await testDb.query(
+      `INSERT INTO supplier_skus (sku_code, supplier_id, supplier_product_id, category_id, family_id, packaging_type, pack_size, pack_unit, purchasing_unit, sku_hash, status)
+       VALUES (?, ?, ?, ?, ?, 'PP Bag', 50.00, 'kg', 'bag', ?, 'PUBLISHED')`,
+      [`SKU-6D32-${catSfxC}`.slice(0, 24), supplierId, supProdIdC, catIdC, famIdC, `6d32_sku_${catSfxC}`]
+    );
+    const skuIdC = skuInsC.insertId;
+    const [specInsC] = await testDb.query(
+      `INSERT INTO product_specifications (product_id, category_id, family_id, supplier_id, supplier_product_id, supplier_sku_id, spec_code, title, variety, packaging_type, pack_size, pack_unit, purchasing_unit, spec_hash, is_active, approval_status, lifecycle_status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PP Bag', 50.00, 'kg', 'bag', ?, 1, 'APPROVED', 'PUBLISHED')`,
+      [prodIdC, catIdC, famIdC, supplierId, supProdIdC, skuIdC, `SPEC-6D32-${catSfxC}`.slice(0, 24), `6D32 Spec ${catSfxC}`, `6D32Var_${catSfxC}`, `6d32_spec_${catSfxC}`]
+    );
+    const specIdC = specInsC.insertId;
+    const [listInsC] = await testDb.query(
+      `INSERT INTO supplier_listings (listing_code, supplier_id, product_spec_id, supplier_product_id, supplier_sku_id, available_stock, supplier_min_qty, buyer_min_qty, base_unit_price, pricing_unit, delivery_zones, status)
+       VALUES (?, ?, ?, ?, ?, 1000, 10, 5, 1000.00, 'bag', '["LHR-NORTH-RVI"]', 'ACTIVE')`,
+      [`LST-6D32-${catSfxC}`, supplierId, specIdC, supProdIdC, skuIdC]
+    );
+    const listingIdC = listInsC.insertId;
+
     // Pool C: authorized only for clusters [4, 7], but supplier has active pickup in cluster 1
     const poolCodeC = `MJ-HDC-${Date.now().toString().slice(-6)}`;
     const poolIdC = await poolRepo.createPool({
       pool_code: poolCodeC,
       supplier_id: supplierId,
-      product_id: 1,
+      product_id: prodIdC,
+      product_spec_id: specIdC,
+      supplier_sku_id: skuIdC,
+      supplier_listing_id: listingIdC,
       target_qty: 100,
       supplier_min_qty: 10,
       buyer_min_qty: 5,
@@ -506,8 +544,8 @@ async function runGate() {
     console.log('▶ Test 11: Checking miljor_db database isolation...');
     const [[{ uCount }]] = await devDb.query('SELECT COUNT(*) as uCount FROM users');
     const [[{ poolCount }]] = await devDb.query('SELECT COUNT(*) as poolCount FROM pools');
-    assert.strictEqual(Number(uCount), 8, 'miljor_db users count must remain 8 (zero test pollution)');
-    assert.strictEqual(Number(poolCount), 2, 'miljor_db pools count must remain 2 (zero test pollution)');
+    assert.strictEqual(Number(uCount), Number(uCountBefore), 'miljor_db users count must remain unchanged');
+    assert.strictEqual(Number(poolCount), Number(poolCountBefore), 'miljor_db pools count must remain unchanged');
     console.log('  ✔ miljor_db is 100% PRISTINE (0 test data modifications)\n');
 
     console.log('================================================================================');
@@ -530,6 +568,10 @@ async function runGate() {
           await testDb.query('DELETE FROM supplier_pickup_points WHERE supplier_id IN (?)', [createdUserIds]);
           await testDb.query('DELETE FROM supplier_delivery_cluster_rates WHERE supplier_id IN (?)', [createdUserIds]);
           await testDb.query('DELETE FROM supplier_delivery_configurations WHERE supplier_id IN (?)', [createdUserIds]);
+          await testDb.query('DELETE FROM supplier_listings WHERE supplier_id IN (?)', [createdUserIds]);
+          await testDb.query('DELETE FROM product_specifications WHERE supplier_id IN (?)', [createdUserIds]);
+          await testDb.query('DELETE FROM supplier_skus WHERE supplier_id IN (?)', [createdUserIds]);
+          await testDb.query('DELETE FROM supplier_products WHERE supplier_id IN (?)', [createdUserIds]);
           await testDb.query('DELETE FROM supplier_profiles WHERE supplier_id IN (?)', [createdUserIds]);
           await testDb.query('DELETE FROM users WHERE id IN (?)', [createdUserIds]);
         }

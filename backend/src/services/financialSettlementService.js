@@ -1499,12 +1499,14 @@ class FinancialSettlementService {
   async getAdminPoolEscrowOverview() {
     const [poolRows] = await db.query(
       `SELECT DISTINCT p.id, p.pool_code, p.status AS pool_status, p.supplier_id,
-              u.business_name AS supplier_name, pr.title AS product_title,
+              u.business_name AS supplier_name,
+              COALESCE(NULLIF(TRIM(ps.variant_title), ''), NULLIF(TRIM(ps.title), ''), pr.title) AS product_title,
               spf.bank_name, spf.bank_account_title, spf.bank_iban
        FROM pools p
        JOIN orders o ON o.pool_id = p.id
        JOIN users u ON u.id = p.supplier_id
        LEFT JOIN supplier_profiles spf ON spf.supplier_id = p.supplier_id
+       LEFT JOIN product_specifications ps ON ps.id = p.product_spec_id
        LEFT JOIN products pr ON pr.id = p.product_id
        WHERE o.order_status <> 'CANCELLED'
        ORDER BY p.id DESC

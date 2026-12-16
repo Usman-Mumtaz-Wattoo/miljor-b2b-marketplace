@@ -50,6 +50,7 @@ const reservationEventService = require('../src/services/reservationEventService
 const reservationDemandPolicy = require('../src/services/reservationDemandPolicy');
 const supplierEligibilityPolicy = require('../src/services/supplierEligibilityPolicy');
 const poolProgressService = require('../src/services/poolProgressService');
+const { ReservationDepositService } = require('../src/services/reservationDepositService');
 
 const JWT_SECRET = process.env.JWT_SECRET || 'miljor_dev_jwt_secret_key_2026';
 
@@ -103,13 +104,56 @@ async function runPart4C3LifecycleExpiryGate() {
   const createdPoolIds = [];
   const createdReservationIds = [];
 
+  // Disposable verified buyer 3 (replacing unverified id=7)
+  const b3Email = `p4c3_b3_${Date.now()}@miljor.test`;
+  const [b3Res] = await db.query(
+    `INSERT INTO users (full_name, email, phone, password_hash, role, verification_status, is_verified)
+     VALUES ('P4C3 Buyer 3', ?, '+923000004416', '$2b$10$dummyhash', 'BUYER', 'VERIFIED', 1)`,
+    [b3Email]
+  );
+  const dispBuyer3Id = b3Res.insertId;
+
   // Start temporary test server
   const server = http.createServer(app);
   await new Promise(resolve => server.listen(0, resolve));
   const port = server.address().port;
   const baseUrl = `http://127.0.0.1:${port}`;
 
-  function api(path, options = {}) {
+  let depReqCounter = 0;
+  async function verifyTestDeposit(reservationId, buyerId) {
+    const [resRows] = await db.query('SELECT deposit_amount FROM reservations WHERE id = ?', [reservationId]);
+    const depositAmount = Number(resRows[0]?.deposit_amount || 0);
+    const trackerToken = `track_p4c3_${reservationId}_${Date.now().toString(36)}_${++depReqCounter}`;
+    let mockPaid = false;
+    const mockClient = {
+      createV3Session: async () => ({ trackerToken, rawResponse: { state: 'TRACKER_STARTED' } }),
+      createPassportToken: async () => `tbt_p4c3_${reservationId}`,
+      fetchTracker: async (token) => ({
+        data: {
+          token,
+          state: mockPaid ? 'PAID' : 'TRACKER_STARTED',
+          amount: depositAmount,
+          transaction: mockPaid ? { amount: depositAmount, currency: 'PKR', tracker: token } : null
+        }
+      })
+    };
+    await ReservationDepositService.initiateDepositCheckout({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      idempotencyKey: `DEP-INIT-P4C3-${reservationId}-${Date.now()}-${++depReqCounter}`,
+      mockClient
+    });
+    mockPaid = true;
+    const paidCheck = await ReservationDepositService.reconcileDepositPayment({
+      reservationId,
+      actor: { id: buyerId, role: 'BUYER' },
+      mockClient
+    });
+    assert.strictEqual(paidCheck.verified, true);
+    return paidCheck;
+  }
+
+  function rawApi(path, options = {}) {
     return new Promise((resolve, reject) => {
       const url = new URL(path, baseUrl);
       const reqOptions = {
@@ -139,6 +183,22 @@ async function runPart4C3LifecycleExpiryGate() {
     });
   }
 
+  async function api(path, options = {}) {
+    const res = await rawApi(path, options);
+    const method = (options.method || 'GET').toUpperCase();
+    if (
+      !options.skipDepositVerify &&
+      method === 'POST' &&
+      path === '/api/v1/reservations' &&
+      res.status === 201 &&
+      res.body?.data?.reservation?.status === 'PENDING_DEPOSIT'
+    ) {
+      await verifyTestDeposit(res.body.data.reservation.id, res.body.data.reservation.buyer_id);
+      res.body.data.reservation.status = 'RESERVED';
+    }
+    return res;
+  }
+
   // Pre-seed test tokens with required auth claims
   const tokenOpts = { expiresIn: '1h', issuer: 'miljor-api', audience: 'miljor-app' };
   const supplierToken = jwt.sign(
@@ -162,7 +222,7 @@ async function runPart4C3LifecycleExpiryGate() {
     tokenOpts
   );
   const buyer3Token = jwt.sign(
-    { id: 7, role: 'BUYER', email: 'buyer3@miljor.com', verification_status: 'VERIFIED', is_verified: 1 },
+    { id: dispBuyer3Id, role: 'BUYER', email: b3Email, verification_status: 'VERIFIED', is_verified: 1 },
     JWT_SECRET,
     tokenOpts
   );
@@ -764,14 +824,22 @@ async function runPart4C3LifecycleExpiryGate() {
     // TEST 23: Legacy pool restriction
     startTest('23. Legacy pool restriction');
     try {
-      // Historical pool 1 has product_spec_id = NULL
+      const legCode = `LG-${Date.now().toString(36)}`;
+      const [legPoolRes] = await db.query(
+        `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, supplier_listing_id, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+         VALUES (?, 2, 1, NULL, NULL, 25, 10, 2, 5000.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+        [legCode]
+      );
+      const legPoolId = legPoolRes.insertId;
+      createdPoolIds.push(legPoolId);
+
       const legRes = await api('/api/v1/reservations', {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${buyer1Token}`,
           'X-Idempotency-Key': `leg-block-${Date.now()}`
         },
-        body: { pool_id: 1, quantity: 10 }
+        body: { pool_id: legPoolId, quantity: 10 }
       });
       assert.strictEqual(legRes.status, 422);
       assert.strictEqual(legRes.body.error.code, 'LEGACY_POOL_READ_ONLY');
@@ -880,10 +948,10 @@ async function runPart4C3LifecycleExpiryGate() {
       assert.strictEqual(Number(orderRows[0].total), 0, 'Zero orders must exist');
 
       const [payRows] = await db.query(
-        "SELECT COUNT(*) AS total FROM payments WHERE reservation_id IN (?)",
+        "SELECT COUNT(*) AS total FROM payments WHERE reservation_id IN (?) AND order_id IS NOT NULL",
         [createdReservationIds]
       );
-      assert.strictEqual(Number(payRows[0].total), 0, 'Zero payments must exist');
+      assert.strictEqual(Number(payRows[0].total), 0, 'Zero order payments must exist');
 
       pass('27. No unauthorized payment/order/ledger changes');
     } catch (err) { fail('27. No unauthorized payment/order/ledger changes', err); }
@@ -905,10 +973,14 @@ async function runPart4C3LifecycleExpiryGate() {
     // Fixture cleanup
     try {
       if (createdReservationIds.length > 0) {
+        await db.query('DELETE FROM payment_attempts WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
+        await db.query('DELETE FROM payments WHERE reservation_id IN (?)', [createdReservationIds]);
+        await db.query('DELETE FROM reservation_events WHERE reservation_id IN (?)', [createdReservationIds]).catch(() => {});
         await db.query('DELETE FROM reservation_mutation_history WHERE reservation_id IN (?)', [createdReservationIds]);
         await db.query('DELETE FROM reservation_business_events WHERE reservation_id IN (?)', [createdReservationIds]);
         await db.query('DELETE FROM reservations WHERE id IN (?)', [createdReservationIds]);
       }
+      await db.query("DELETE FROM users WHERE id = ? AND email LIKE 'p4c3_b3_%@miljor.test'", [dispBuyer3Id]);
       if (createdPoolIds.length > 0) {
         await db.query('DELETE FROM reservation_business_events WHERE pool_id IN (?)', [createdPoolIds]);
         await db.query("DELETE FROM supplier_inventory_allocations WHERE reference_id IN (?) AND allocation_type = 'REGULAR_POOL'", [createdPoolIds]);

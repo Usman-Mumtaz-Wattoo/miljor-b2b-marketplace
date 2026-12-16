@@ -53,7 +53,7 @@ export const SupplierOnboardingPage = () => {
   if (loading) {
     return (
       <AppShell title="Supplier Onboarding">
-        <div className="max-w-4xl mx-auto space-y-6">
+        <div className="w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
           <Skeleton className="h-28 w-full rounded-2xl" />
           <Skeleton className="h-96 w-full rounded-2xl" />
         </div>
@@ -63,7 +63,7 @@ export const SupplierOnboardingPage = () => {
 
   return (
     <AppShell title="Supplier Verification Onboarding">
-      <div className="max-w-4xl mx-auto space-y-6">
+      <div className="w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
         <div className="flex items-center justify-between">
           <Link
             to="/supplier/profile"

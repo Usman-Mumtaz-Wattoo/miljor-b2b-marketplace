@@ -83,8 +83,8 @@ async function runSecuritySuite() {
 
   try {
     // Seed isolated test identities
-    const buyer1Id = await createTestUser({ email: 'sec_test_buyer1@miljor.com', role: 'BUYER' });
-    const buyer2Id = await createTestUser({ email: 'sec_test_buyer2@miljor.com', role: 'BUYER' });
+    const buyer1Id = await createTestUser({ email: 'sec_test_buyer1@miljor.com', role: 'BUYER', is_verified: 1, verification_status: 'VERIFIED' });
+    const buyer2Id = await createTestUser({ email: 'sec_test_buyer2@miljor.com', role: 'BUYER', is_verified: 1, verification_status: 'VERIFIED' });
     const unverifiedSuppId = await createTestUser({ email: 'sec_test_unverified_supp@miljor.com', role: 'SUPPLIER', verification_status: 'PENDING_SUPPLIER_VERIFICATION' });
     const verifiedSupp1Id = await createTestUser({ email: 'sec_test_supp1@miljor.com', role: 'SUPPLIER', is_verified: 1, verification_status: 'VERIFIED' });
     const verifiedSupp2Id = await createTestUser({ email: 'sec_test_supp2@miljor.com', role: 'SUPPLIER', is_verified: 1, verification_status: 'VERIFIED' });

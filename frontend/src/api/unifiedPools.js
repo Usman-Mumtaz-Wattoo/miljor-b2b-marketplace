@@ -25,8 +25,8 @@ export const unifiedPoolsApi={
     :apiClient.post('/flash-pools',payload))
   ).data,
   publishFlash:async id=>(await apiClient.post(`/flash-pools/${id}/publish`,{})).data,
-  cancelRegular:async id=>(await apiClient.put(`/pools/${id}/cancel`,{})).data,
-  cancelFlash:async id=>(await apiClient.post(`/flash-pools/${id}/cancel`,{})).data,
+  cancelRegular:async(id,idempotencyKey=null)=>(await apiClient.put(`/pools/${id}/cancel`,{},{headers:{'X-Idempotency-Key':idempotencyKey||newKey('regular-cancel')}})).data,
+  cancelFlash:async(id,idempotencyKey=null)=>(await apiClient.post(`/flash-pools/${id}/cancel`,{},{headers:{'X-Idempotency-Key':idempotencyKey||newKey('flash-cancel')}})).data,
   qualifyRegular:async(id,idempotencyKey=null)=>(await apiClient.post(`/pools/${id}/qualify`,{}, {headers:{'X-Idempotency-Key':idempotencyKey||newKey('regular-qualify')}})).data,
   getSupplierDecision:async id=>(await apiClient.get(`/pools/${id}/supplier-decision`)).data,
   submitSupplierDecision:async(id,payload,idempotencyKey=null)=>(await apiClient.post(`/pools/${id}/supplier-decision`,payload,{headers:{'X-Idempotency-Key':idempotencyKey||newKey('supplier-decision')}})).data

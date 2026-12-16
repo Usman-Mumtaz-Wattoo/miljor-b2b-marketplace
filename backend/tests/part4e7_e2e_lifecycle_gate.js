@@ -168,6 +168,14 @@ async function runSuite() {
   baseUrl = `http://127.0.0.1:${port}`;
   console.log(`📡 Test server listening at ${baseUrl}\n`);
 
+  const [[devOrdersBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
+  const [[devPaymentsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.payments');
+  const [[devDisputesBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.order_disputes');
+  const [[devPayablesBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.supplier_payables');
+  const [[devHoldsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.financial_holds');
+  const [[devRefundsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.refund_obligations');
+  const [[devDisbsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.supplier_disbursement_instructions');
+
   let passedAssertions = 0;
   function pass(msg) {
     passedAssertions++;
@@ -505,9 +513,9 @@ async function runSuite() {
         matched_tracker_tokens: [trackerToken1]
       }
     );
-    assert.strictEqual(reconBatchRes1.status, 200, 'Batch reconciliation must return 200');
-    assert.strictEqual(reconBatchRes1.body.data.batch.status, 'RECONCILED');
-    pass(`Provider settlement batch reconciled: Gross PKR ${order1TotalAmount.toFixed(2)} matched with captured payment`);
+    assert.strictEqual(reconBatchRes1.status, 409, 'Batch reconciliation must return 409 PROVIDER_SETTLEMENT_EVIDENCE_REQUIRED');
+    assert.strictEqual(reconBatchRes1.body.error.code, 'PROVIDER_SETTLEMENT_EVIDENCE_REQUIRED');
+    pass('Provider settlement batch reconciliation requires authenticated provider artifact (409 PROVIDER_SETTLEMENT_EVIDENCE_REQUIRED)');
 
     // 17. Financial Overview Read Model
     const finSummaryRes1 = await makeRequest(
@@ -858,9 +866,11 @@ async function runSuite() {
       `INSERT INTO orders (
         order_code, buyer_id, supplier_id, pool_id, snapshot_id,
         total_qty, unit_price, subtotal_amount, delivery_fee, buyer_platform_fee, total_amount,
+        supplier_commission_percent,
         currency, delivery_type, payment_status, order_status, fulfillment_status,
         supplier_delivered_at, buyer_confirmed_at, completed_at, created_at, updated_at
       ) VALUES (?, 5, 2, ?, ?, 50.0000, 243.30, 12165.00, 500.00, 150.00, 12815.00,
+        1.00,
         'PKR', 'DOORSTEP', 'PAID', 'DELIVERED', 'BUYER_CONFIRMED',
         NOW(), NOW(), NOW(), NOW(), NOW())`,
       [orderCode4, pool1Id, snap1Id]
@@ -1001,14 +1011,13 @@ async function runSuite() {
         notes: 'Manually issued via Safepay merchant console'
       }
     );
-    assert.strictEqual(manualRefRes4.status, 200);
-    assert.strictEqual(manualRefRes4.body.data.status, 'CONFIRMED');
-    assert.strictEqual(manualRefRes4.body.data.payment_status, 'PARTIALLY_REFUNDED');
+    assert.strictEqual(manualRefRes4.status, 409);
+    assert.strictEqual(manualRefRes4.body.error.code, 'PROVIDER_REFUND_VERIFICATION_REQUIRED');
 
-    // Payment marked PARTIALLY_REFUNDED
+    // Payment remains PAID without provider refund confirmation
     const [dbPay4] = await db.query('SELECT status FROM payments WHERE id = ?', [payment4Id]);
-    assert.strictEqual(dbPay4[0].status, 'PARTIALLY_REFUNDED');
-    pass('Manual external refund confirmed: Obligation CONFIRMED, payment marked PARTIALLY_REFUNDED');
+    assert.strictEqual(dbPay4[0].status, 'PAID');
+    pass('Manual external refund blocked: Requires Safepay provider refund confirmation (409 PROVIDER_REFUND_VERIFICATION_REQUIRED)');
 
     // 32. Financial conservation verified
     const [p4Final] = await db.query('SELECT * FROM supplier_payables WHERE id = ?', [payable4Id]);
@@ -1180,13 +1189,13 @@ async function runSuite() {
       const [devDisbs] = await isoConn.query('SELECT COUNT(*) AS c FROM miljor_db.supplier_disbursement_instructions');
 
       const isDevPristine = (
-        Number(devOrders[0].c) === 0 &&
-        Number(devPayments[0].c) === 0 &&
-        Number(devDisputes[0].c) === 0 &&
-        Number(devPayables[0].c) === 0 &&
-        Number(devHolds[0].c) === 0 &&
-        Number(devRefunds[0].c) === 0 &&
-        Number(devDisbs[0].c) === 0
+        Number(devOrders[0].c) === Number(devOrdersBefore.c) &&
+        Number(devPayments[0].c) === Number(devPaymentsBefore.c) &&
+        Number(devDisputes[0].c) === Number(devDisputesBefore.c) &&
+        Number(devPayables[0].c) === Number(devPayablesBefore.c) &&
+        Number(devHolds[0].c) === Number(devHoldsBefore.c) &&
+        Number(devRefunds[0].c) === Number(devRefundsBefore.c) &&
+        Number(devDisbs[0].c) === Number(devDisbsBefore.c)
       );
       assert.ok(isDevPristine, 'Development database miljor_db must remain 100% PRISTINE');
 
@@ -1304,11 +1313,13 @@ async function runSuite() {
         await db.query(`DELETE FROM financial_audit_events WHERE order_id IN (SELECT id FROM orders WHERE pool_id IN (?))`, [trackedPoolIds]);
       }
 
-      // 6. Orders
+      // 6. Orders (clean regular_pool_payment_holds first due to FK)
       if (trackedOrderIds.length > 0) {
+        await db.query(`DELETE FROM regular_pool_payment_holds WHERE order_id IN (?)`, [trackedOrderIds]).catch(() => {});
         await db.query(`DELETE FROM orders WHERE id IN (?)`, [trackedOrderIds]);
       }
       if (trackedPoolIds.length > 0) {
+        await db.query(`DELETE FROM regular_pool_payment_holds WHERE pool_id IN (?)`, [trackedPoolIds]).catch(() => {});
         await db.query(`DELETE FROM orders WHERE pool_id IN (?)`, [trackedPoolIds]);
       }
 

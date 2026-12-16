@@ -8,6 +8,7 @@
 const db = require('../config/db');
 const safepayAdapter = require('./safepayAdapter');
 const reservationEventService = require('./reservationEventService');
+const tierPricingService = require('./tierPricingService');
 const { SQL_ELIGIBLE_DEMAND_CONDITION } = require('./reservationDemandPolicy');
 
 const REGULAR_DEPOSIT_PERCENT = 20.0;
@@ -309,7 +310,7 @@ class ReservationDepositService {
       }
 
       const depOrderCode = `DEP-${resRow.reservation_code}`;
-      const frontendBase = process.env.FRONTEND_URL || 'http://localhost:3000';
+      const frontendBase = safepayAdapter.normalizeFrontendBaseUrl();
 
       if (resRow.deposit_tracker_token && resRow.deposit_checkout_url) {
         let existingState = null;
@@ -360,8 +361,10 @@ class ReservationDepositService {
           } catch (_) {
             // Non-fatal in mock/sandbox environments without passport endpoint
           }
-          const effectiveRedirectUrl = redirectUrl || `${frontendBase}/pools?deposit_reservation_id=${resRow.id}&beacon=${resRow.deposit_tracker_token}`;
-          const effectiveCancelUrl = cancelUrl || `${frontendBase}/pools?deposit_cancelled=${resRow.id}`;
+          const defaultRedirectUrl = `${frontendBase}/pools?deposit_reservation_id=${resRow.id}&beacon=${resRow.deposit_tracker_token}`;
+          const defaultCancelUrl = `${frontendBase}/pools?deposit_cancelled=${resRow.id}`;
+          const effectiveRedirectUrl = safepayAdapter.resolveSafeFrontendReturnUrl(redirectUrl, defaultRedirectUrl);
+          const effectiveCancelUrl = safepayAdapter.resolveSafeFrontendReturnUrl(cancelUrl, defaultCancelUrl);
           const refreshedUrl = freshTbt
             ? safepayAdapter.constructV3CheckoutUrl({
                 trackerToken: resRow.deposit_tracker_token,
@@ -407,8 +410,10 @@ class ReservationDepositService {
         // Non-fatal in mock/sandbox environments without passport endpoint
       }
 
-      const effectiveRedirectUrl = redirectUrl || `${frontendBase}/pools?deposit_reservation_id=${resRow.id}&beacon=${trackerToken}`;
-      const effectiveCancelUrl = cancelUrl || `${frontendBase}/pools?deposit_cancelled=${resRow.id}`;
+      const defaultRedirectUrl = `${frontendBase}/pools?deposit_reservation_id=${resRow.id}&beacon=${trackerToken}`;
+      const defaultCancelUrl = `${frontendBase}/pools?deposit_cancelled=${resRow.id}`;
+      const effectiveRedirectUrl = safepayAdapter.resolveSafeFrontendReturnUrl(redirectUrl, defaultRedirectUrl);
+      const effectiveCancelUrl = safepayAdapter.resolveSafeFrontendReturnUrl(cancelUrl, defaultCancelUrl);
 
       const checkoutUrl = safepayAdapter.constructV3CheckoutUrl({
         trackerToken,
@@ -567,7 +572,7 @@ class ReservationDepositService {
       }
 
       const [lockedPools] = await connection.query(
-        'SELECT id, status, expires_at, target_qty, max_capacity FROM pools WHERE id = ? FOR UPDATE',
+        'SELECT id, status, expires_at, target_qty, max_capacity, supplier_min_qty, current_price_per_unit FROM pools WHERE id = ? FOR UPDATE',
         [lockedRes.pool_id]
       );
       const lockedPool = lockedPools[0];
@@ -615,10 +620,39 @@ class ReservationDepositService {
       );
 
       const newAgg = Number((currentAgg + Number(lockedRes.quantity)).toFixed(4));
-      await connection.query(
-        'UPDATE pools SET current_qty = ?, updated_at = NOW() WHERE id = ?',
-        [newAgg, lockedRes.pool_id]
+      const [tiers] = await connection.query(
+        'SELECT id, min_qty, max_qty, price_per_unit, pricing_unit FROM pool_price_tiers WHERE pool_id = ? ORDER BY min_qty ASC',
+        [lockedRes.pool_id]
       );
+      let applicableUnitPrice = Number(lockedPool.current_price_per_unit || lockedRes.unit_price);
+      if (tiers.length > 0) {
+        const pricingEval = tierPricingService.calculateApplicablePrice(
+          tiers,
+          newAgg,
+          Number(lockedPool.supplier_min_qty || 0)
+        );
+        if (pricingEval && Number.isFinite(Number(pricingEval.price)) && Number(pricingEval.price) > 0) {
+          applicableUnitPrice = Number(pricingEval.price);
+        }
+      }
+
+      if (Number.isFinite(applicableUnitPrice) && applicableUnitPrice > 0) {
+        await connection.query(
+          `UPDATE reservations
+           SET unit_price = ?, total_price = ROUND(quantity * ?, 2), updated_at = NOW()
+           WHERE pool_id = ? AND status = 'RESERVED' AND locked_unit_price IS NULL`,
+          [applicableUnitPrice, applicableUnitPrice, lockedRes.pool_id]
+        );
+        await connection.query(
+          'UPDATE pools SET current_qty = ?, current_price_per_unit = ?, updated_at = NOW() WHERE id = ?',
+          [newAgg, applicableUnitPrice, lockedRes.pool_id]
+        );
+      } else {
+        await connection.query(
+          'UPDATE pools SET current_qty = ?, updated_at = NOW() WHERE id = ?',
+          [newAgg, lockedRes.pool_id]
+        );
+      }
 
       await reservationEventService.recordEvent({
         event_id: `EVT-DEP-${lockedRes.id}-${Date.now()}`,
@@ -633,7 +667,9 @@ class ReservationDepositService {
         previous_aggregate_demand: currentAgg,
         new_aggregate_demand: newAgg,
         previous_unit_price: Number(lockedRes.unit_price),
-        new_unit_price: Number(lockedRes.unit_price),
+        new_unit_price: Number.isFinite(applicableUnitPrice) && applicableUnitPrice > 0
+          ? applicableUnitPrice
+          : Number(lockedRes.unit_price),
         event_payload: {
           deposit_percent: Number(lockedRes.deposit_percent),
           deposit_amount: expectedDeposit,

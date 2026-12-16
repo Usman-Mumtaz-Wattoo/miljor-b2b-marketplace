@@ -95,146 +95,225 @@ class SessionService {
     }
 
     const tokenHash = this.hashToken(rawToken);
+    const conn = await db.getConnection();
 
-    // Query token record joined with session and user
-    const [rows] = await db.query(
-      `SELECT
-        rt.id as token_id, rt.session_id, rt.token_hash, rt.expires_at,
-        rt.consumed_at, rt.revoked_at as token_revoked_at, rt.replacement_token_id,
-        s.user_id, s.session_family_id, s.is_persistent, s.idle_expires_at,
-        s.absolute_expires_at, s.revoked_at as session_revoked_at,
-        u.email, u.phone, u.role, u.verification_status, u.buyer_trust_status, u.is_verified
-       FROM user_refresh_tokens rt
-       JOIN user_sessions s ON rt.session_id = s.session_id
-       JOIN users u ON s.user_id = u.id
-       WHERE rt.token_hash = ?`,
-      [tokenHash]
-    );
+    try {
+      await conn.beginTransaction();
 
-    if (rows.length === 0) {
-      return { success: false, code: 'INVALID_TOKEN', message: 'Invalid or unknown refresh token.' };
-    }
+      // Atomic row lock prevents concurrent same-millisecond refresh races from double-rotating.
+      const [rows] = await conn.query(
+        `SELECT
+          rt.id as token_id, rt.session_id, rt.token_hash, rt.expires_at,
+          rt.consumed_at, rt.revoked_at as token_revoked_at, rt.replacement_token_id,
+          s.user_id, s.session_family_id, s.is_persistent, s.idle_expires_at,
+          s.absolute_expires_at, s.revoked_at as session_revoked_at,
+          u.email, u.phone, u.role, u.verification_status, u.buyer_trust_status, u.is_verified,
+          u.full_name, u.business_name, u.google_id, u.city, u.area, u.base_cluster_id, u.created_at
+         FROM user_refresh_tokens rt
+         JOIN user_sessions s ON rt.session_id = s.session_id
+         JOIN users u ON s.user_id = u.id
+         WHERE rt.token_hash = ?
+         FOR UPDATE`,
+        [tokenHash]
+      );
 
-    const record = rows[0];
-    const now = new Date();
+      if (rows.length === 0) {
+        await conn.commit();
+        return { success: false, code: 'INVALID_TOKEN', message: 'Invalid or unknown refresh token.' };
+      }
 
-    // 1. Check Replay / Token Theft: Was this token already consumed?
-    if (record.consumed_at !== null) {
-      const consumedTime = new Date(record.consumed_at).getTime();
-      const elapsedSinceConsumed = now.getTime() - consumedTime;
+      const record = rows[0];
+      const now = new Date();
 
-      // Gate 10: A consumed token must NEVER grant fresh authentication credentials.
-      // If submitted within the concurrency grace window (15s), inform caller of rotation
-      // without terminating the family. The client uses the already-rotated token or active session.
-      if (elapsedSinceConsumed <= CONCURRENCY_GRACE_WINDOW_MS && record.replacement_token_id) {
+      // 1. Check Replay / Token Theft: Was this token already consumed?
+      if (record.consumed_at !== null) {
+        const consumedTime = new Date(record.consumed_at).getTime();
+        const elapsedSinceConsumed = now.getTime() - consumedTime;
+
+        // Gate 10: A consumed token must NEVER grant fresh authentication credentials.
+        // If submitted within the concurrency grace window (15s), inform caller of rotation
+        // without terminating the family. The client uses the already-rotated token or active session.
+        if (elapsedSinceConsumed <= CONCURRENCY_GRACE_WINDOW_MS && record.replacement_token_id) {
+          await conn.commit();
+          return {
+            success: false,
+            code: 'TOKEN_ALREADY_ROTATED',
+            message: 'Refresh token was already rotated by a concurrent request. Please use active session.'
+          };
+        }
+
+        // Replay outside grace window detected — Compromise response: Invalidate entire session family
+        await conn.query(
+          `UPDATE user_sessions
+           SET revoked_at = NOW(), revocation_reason = 'TOKEN_REUSE_DETECTED'
+           WHERE session_family_id = ? AND revoked_at IS NULL`,
+          [record.session_family_id]
+        );
+
+        await conn.query(
+          `UPDATE user_refresh_tokens rt
+           JOIN user_sessions s ON rt.session_id = s.session_id
+           SET rt.revoked_at = NOW()
+           WHERE s.session_family_id = ? AND rt.revoked_at IS NULL`,
+          [record.session_family_id]
+        );
+
+        await conn.commit();
         return {
           success: false,
-          code: 'TOKEN_ALREADY_ROTATED',
-          message: 'Refresh token was already rotated by a concurrent request. Please use active session.'
+          code: 'TOKEN_REUSE_DETECTED',
+          message: 'Security warning: Refresh token reuse detected. All sessions in this family have been terminated.'
         };
       }
 
-      // Replay outside grace window detected — Compromise response: Invalidate entire session family
-      await db.query(
-        `UPDATE user_sessions
-         SET revoked_at = NOW(), revocation_reason = 'TOKEN_REUSE_DETECTED'
-         WHERE session_family_id = ? AND revoked_at IS NULL`,
-        [record.session_family_id]
+      // 2. Check if token or session is explicitly revoked
+      if (record.token_revoked_at !== null || record.session_revoked_at !== null) {
+        await conn.commit();
+        return { success: false, code: 'SESSION_REVOKED', message: 'Session has been revoked.' };
+      }
+
+      // 3. Check absolute session expiration (Hard 30-day ceiling for persistent sessions)
+      if (now > new Date(record.absolute_expires_at)) {
+        await conn.query(
+          `UPDATE user_sessions SET revoked_at = NOW(), revocation_reason = 'ABSOLUTE_LIFETIME_EXPIRED'
+           WHERE session_id = ? AND revoked_at IS NULL`,
+          [record.session_id]
+        );
+        await conn.query(
+          `UPDATE user_refresh_tokens SET revoked_at = NOW() WHERE session_id = ? AND revoked_at IS NULL`,
+          [record.session_id]
+        );
+        await conn.commit();
+        return { success: false, code: 'SESSION_EXPIRED', message: 'Session has reached its maximum lifetime. Please sign in again.' };
+      }
+
+      // 3b. Check idle / refresh-token expiration (2h non-persistent, 7d persistent)
+      if ((record.idle_expires_at && now > new Date(record.idle_expires_at)) ||
+          (record.expires_at && now > new Date(record.expires_at))) {
+        await conn.query(
+          `UPDATE user_sessions SET revoked_at = NOW(), revocation_reason = 'IDLE_TIMEOUT_EXPIRED'
+           WHERE session_id = ? AND revoked_at IS NULL`,
+          [record.session_id]
+        );
+        await conn.query(
+          `UPDATE user_refresh_tokens SET revoked_at = NOW() WHERE session_id = ? AND revoked_at IS NULL`,
+          [record.session_id]
+        );
+        await conn.commit();
+        return { success: false, code: 'SESSION_IDLE_EXPIRED', message: 'Session expired due to inactivity. Please sign in again.' };
+      }
+
+      // 4. Check user account status
+      if (record.verification_status === 'BLOCKED' || record.buyer_trust_status === 'SUSPENDED') {
+        await conn.query(
+          `UPDATE user_sessions SET revoked_at = NOW(), revocation_reason = 'ACCOUNT_SUSPENDED'
+           WHERE session_id = ? AND revoked_at IS NULL`,
+          [record.session_id]
+        );
+        await conn.query(
+          `UPDATE user_refresh_tokens SET revoked_at = NOW() WHERE session_id = ? AND revoked_at IS NULL`,
+          [record.session_id]
+        );
+        await conn.commit();
+        return { success: false, code: 'ACCOUNT_SUSPENDED', message: 'Your account is suspended or blocked.' };
+      }
+
+      // 4b. Option A: Strict Buyer Email Verification — reject and revoke unverified Buyer sessions on refresh
+      if (record.role === 'BUYER' && (!record.is_verified || record.verification_status === 'UNVERIFIED')) {
+        await conn.query(
+          `UPDATE user_sessions SET revoked_at = NOW(), revocation_reason = 'EMAIL_NOT_VERIFIED'
+           WHERE session_id = ? AND revoked_at IS NULL`,
+          [record.session_id]
+        );
+        await conn.query(
+          `UPDATE user_refresh_tokens SET revoked_at = NOW() WHERE session_id = ? AND revoked_at IS NULL`,
+          [record.session_id]
+        );
+        await conn.commit();
+        return {
+          success: false,
+          code: 'EMAIL_NOT_VERIFIED',
+          email: record.email || null,
+          message: 'Please verify your email address before signing in.'
+        };
+      }
+
+      // 5. Generate NEW rotating refresh token
+      const newRawRefreshToken = this.generateRawToken();
+      const newTokenHash = this.hashToken(newRawRefreshToken);
+
+      const isPersistent = Boolean(record.is_persistent);
+      const idleLifetimeMs = isPersistent ? PERSISTENT_IDLE_LIFETIME_MS : NON_PERSISTENT_IDLE_LIFETIME_MS;
+      const newIdleExpiresAt = new Date(Math.min(
+        now.getTime() + idleLifetimeMs,
+        new Date(record.absolute_expires_at).getTime()
+      ));
+
+      // Insert new token
+      const [insertResult] = await conn.query(
+        `INSERT INTO user_refresh_tokens (
+          session_id, token_hash, expires_at
+        ) VALUES (?, ?, ?)`,
+        [record.session_id, newTokenHash, newIdleExpiresAt]
       );
 
-      await db.query(
-        `UPDATE user_refresh_tokens rt
-         JOIN user_sessions s ON rt.session_id = s.session_id
-         SET rt.revoked_at = NOW()
-         WHERE s.session_family_id = ? AND rt.revoked_at IS NULL`,
-        [record.session_family_id]
+      const newTokenId = insertResult.insertId;
+
+      // Mark previous token as consumed
+      await conn.query(
+        `UPDATE user_refresh_tokens
+         SET consumed_at = NOW(), replacement_token_id = ?
+         WHERE id = ?`,
+        [newTokenId, record.token_id]
       );
+
+      // Update session last seen
+      await conn.query(
+        `UPDATE user_sessions
+         SET last_seen_at = NOW(),
+             idle_expires_at = ?,
+             user_agent = COALESCE(?, user_agent),
+             ip_address = COALESCE(?, ip_address)
+         WHERE session_id = ?`,
+        [
+          newIdleExpiresAt,
+          userAgent ? userAgent.substring(0, 255) : null,
+          ipAddress ? ipAddress.substring(0, 45) : null,
+          record.session_id
+        ]
+      );
+
+      await conn.commit();
 
       return {
-        success: false,
-        code: 'TOKEN_REUSE_DETECTED',
-        message: 'Security warning: Refresh token reuse detected. All sessions in this family have been terminated.'
+        success: true,
+        sessionId: record.session_id,
+        newRawRefreshToken,
+        user: {
+          id: record.user_id,
+          email: record.email,
+          phone: record.phone,
+          role: record.role,
+          verification_status: record.verification_status,
+          buyer_trust_status: record.buyer_trust_status,
+          is_verified: Boolean(record.is_verified),
+          full_name: record.full_name,
+          business_name: record.business_name,
+          google_id: record.google_id,
+          city: record.city,
+          area: record.area,
+          base_cluster_id: record.base_cluster_id,
+          created_at: record.created_at
+        },
+        isPersistent,
+        absoluteExpiresAt: record.absolute_expires_at
       };
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
     }
-
-    // 2. Check if token or session is explicitly revoked
-    if (record.token_revoked_at !== null || record.session_revoked_at !== null) {
-      return { success: false, code: 'SESSION_REVOKED', message: 'Session has been revoked.' };
-    }
-
-    // 3. Check absolute session expiration (Hard 30-day ceiling for persistent sessions)
-    if (now > new Date(record.absolute_expires_at)) {
-      await this.revokeSession(record.session_id, 'ABSOLUTE_LIFETIME_EXPIRED');
-      return { success: false, code: 'SESSION_EXPIRED', message: 'Session has reached its maximum lifetime. Please sign in again.' };
-    }
-
-    // 4. Check user account status
-    if (record.verification_status === 'BLOCKED' || record.buyer_trust_status === 'SUSPENDED') {
-      await this.revokeSession(record.session_id, 'ACCOUNT_SUSPENDED');
-      return { success: false, code: 'ACCOUNT_SUSPENDED', message: 'Your account is suspended or blocked.' };
-    }
-
-    // 5. Generate NEW rotating refresh token
-    const newRawRefreshToken = this.generateRawToken();
-    const newTokenHash = this.hashToken(newRawRefreshToken);
-
-    const isPersistent = Boolean(record.is_persistent);
-    const idleLifetimeMs = isPersistent ? PERSISTENT_IDLE_LIFETIME_MS : NON_PERSISTENT_IDLE_LIFETIME_MS;
-    const newIdleExpiresAt = new Date(Math.min(
-      now.getTime() + idleLifetimeMs,
-      new Date(record.absolute_expires_at).getTime()
-    ));
-
-    // Insert new token
-    const [insertResult] = await db.query(
-      `INSERT INTO user_refresh_tokens (
-        session_id, token_hash, expires_at
-      ) VALUES (?, ?, ?)`,
-      [record.session_id, newTokenHash, newIdleExpiresAt]
-    );
-
-    const newTokenId = insertResult.insertId;
-
-    // Mark previous token as consumed
-    await db.query(
-      `UPDATE user_refresh_tokens
-       SET consumed_at = NOW(), replacement_token_id = ?
-       WHERE id = ?`,
-      [newTokenId, record.token_id]
-    );
-
-    // Update session last seen
-    await db.query(
-      `UPDATE user_sessions
-       SET last_seen_at = NOW(),
-           idle_expires_at = ?,
-           user_agent = COALESCE(?, user_agent),
-           ip_address = COALESCE(?, ip_address)
-       WHERE session_id = ?`,
-      [
-        newIdleExpiresAt,
-        userAgent ? userAgent.substring(0, 255) : null,
-        ipAddress ? ipAddress.substring(0, 45) : null,
-        record.session_id
-      ]
-    );
-
-    return {
-      success: true,
-      sessionId: record.session_id,
-      newRawRefreshToken,
-      user: {
-        id: record.user_id,
-        email: record.email,
-        phone: record.phone,
-        role: record.role,
-        verification_status: record.verification_status,
-        buyer_trust_status: record.buyer_trust_status,
-        is_verified: Boolean(record.is_verified)
-      },
-      isPersistent,
-      absoluteExpiresAt: record.absolute_expires_at
-    };
   }
 
   // ---------------------------------------------------------------------------

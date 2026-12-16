@@ -5,8 +5,9 @@ import { useAuth } from '../context/AuthContext';
 import { AppShell } from '../components/layout/AppShell';
 import { PoolCard as LandingPoolCard } from '../components/LandingPoolCard';
 import { poolsApi } from '../api/pools';
-import riceImage from '../assets/premium_rice_sack.jpg';
-import riceHero from '../assets/hero/miljor-rice-hero-light.png';
+import { useLoadAwareCarousel } from '../utils/useLoadAwareCarousel';
+import riceImage from '../assets/premium_rice_sack.webp';
+import riceHero from '../assets/hero/miljor-rice-hero-light.webp';
 import chanaDalImage from '../assets/landing/miljor-chana-dal-premium.webp';
 
 /**
@@ -92,19 +93,24 @@ const DEMO_PREVIEWS = [
   },
 ];
 
-function CommoditySlide({ item, active }) {
+function CommoditySlide({ item, active, shouldLoad, onLoaded, onError }) {
   return (
     <div
       className={'absolute inset-0 transition-opacity duration-700 ease-in-out ' + (active ? 'opacity-100 z-10' : 'opacity-0 z-0 pointer-events-none')}
       aria-hidden={!active}
     >
-      <img
-        src={item.image}
-        alt={item.alt}
-        className="absolute inset-0 h-full w-full object-cover object-center"
-        loading={active ? 'eager' : 'lazy'}
-        onError={(event) => { event.currentTarget.onerror = null; event.currentTarget.src = riceHero; }}
-      />
+      {shouldLoad && (
+        <img
+          src={item.image}
+          alt={item.alt}
+          className="absolute inset-0 h-full w-full object-cover object-center"
+          loading={active ? 'eager' : 'lazy'}
+          decoding="async"
+          fetchPriority={active ? 'high' : 'low'}
+          onLoad={onLoaded}
+          onError={onError}
+        />
+      )}
       <div data-miljor-hero-shade="v2" className="absolute inset-0" style={{ background: 'linear-gradient(180deg, rgba(6,30,24,0.06), rgba(6,30,24,0.08) 35%, rgba(6,30,24,0.78))' }} />
       <div data-miljor-caption-upgrade="v2" className="absolute bottom-0 left-0 right-0 p-7 sm:p-10 text-[#F9F4E9]">
         <h3 className="font-sans text-3xl sm:text-4xl font-semibold tracking-tight">{item.title}</h3>
@@ -117,19 +123,20 @@ function CommoditySlide({ item, active }) {
 export const AuthenticatedHomePage = () => {
   const { isAuthenticated, user } = useAuth();
   const navigate = useNavigate();
-  const [slide, setSlide] = useState(0);
-  const [paused, setPaused] = useState(false);
+  const {
+    slide,
+    setPaused,
+    shouldLoadSlide,
+    markSlideLoaded,
+    markSlideError,
+    goToSlide,
+    changeSlide,
+  } = useLoadAwareCarousel(COMMODITIES.length, 5000);
   const [featuredPools, setFeaturedPools] = useState([]);
   const [loadingPools, setLoadingPools] = useState(true);
   const [poolLoadError, setPoolLoadError] = useState(false);
   const poolCarouselRef = useRef(null);
   const showIntroPools = Date.now() < LANDING_SHOWCASE_END;
-
-  useEffect(() => {
-    if (paused || (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return undefined;
-    const timer = setInterval(() => setSlide((index) => (index + 1) % COMMODITIES.length), 5000);
-    return () => clearInterval(timer);
-  }, [paused]);
 
   useEffect(() => {
     let mounted = true;
@@ -148,7 +155,6 @@ export const AuthenticatedHomePage = () => {
     return () => { mounted = false; };
   }, []);
 
-  const changeSlide = (direction) => setSlide((index) => (index + direction + COMMODITIES.length) % COMMODITIES.length);
   const scrollToPools = () => {
     document.getElementById('live-pools')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
@@ -206,7 +212,7 @@ export const AuthenticatedHomePage = () => {
           }
         `}</style>
         <main>
-          <section className="landing-premium-hero mx-auto grid max-w-7xl grid-cols-1 items-center gap-9 px-5 pb-4 pt-6 sm:px-8 md:pt-8 lg:grid-cols-2 lg:gap-14 lg:px-10 lg:pb-4">
+          <section className="landing-premium-hero mx-auto grid w-full max-w-[min(94vw,160rem)] grid-cols-1 items-center gap-9 px-5 pb-4 pt-6 sm:px-8 md:pt-8 lg:grid-cols-2 lg:gap-14 lg:px-10 lg:pb-4">
             <div className="max-w-xl">
               <span
                 className="landing-tagline inline-flex items-center rounded-full border px-3 py-1.5 text-[10px] font-semibold uppercase tracking-[0.17em]"
@@ -275,7 +281,14 @@ export const AuthenticatedHomePage = () => {
                 }}
               >
                 {COMMODITIES.map((item, index) => (
-                  <CommoditySlide key={item.title} item={item} active={index === slide} />
+                  <CommoditySlide
+                    key={item.title}
+                    item={item}
+                    active={index === slide}
+                    shouldLoad={shouldLoadSlide(index)}
+                    onLoaded={() => markSlideLoaded(index)}
+                    onError={(event) => markSlideError(index, event, riceHero)}
+                  />
                 ))}
 
                 <div className="absolute right-5 bottom-6 z-20 flex gap-2">
@@ -304,7 +317,7 @@ export const AuthenticatedHomePage = () => {
                     type="button"
                     aria-label={'Show ' + item.title}
                     aria-current={index === slide ? 'true' : undefined}
-                    onClick={() => setSlide(index)}
+                    onClick={() => goToSlide(index)}
                     className="h-1.5 rounded-full transition-all"
                     style={{
                       width: index === slide ? 34 : 12,
@@ -316,7 +329,7 @@ export const AuthenticatedHomePage = () => {
             </div>
           </section>
 
-          <section id="live-pools" className="landing-premium-pools mx-auto max-w-7xl scroll-mt-24 px-5 pt-14 pb-4 sm:px-8 sm:pt-16 sm:pb-5 lg:px-10">
+          <section id="live-pools" className="landing-premium-pools mx-auto w-full max-w-[min(94vw,160rem)] scroll-mt-24 px-5 pt-14 pb-4 sm:px-8 sm:pt-16 sm:pb-5 lg:px-10">
             <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
               <div>
                 <p className="landing-eyebrow text-[11px] font-semibold uppercase tracking-[0.19em]">Supplier-led procurement</p>

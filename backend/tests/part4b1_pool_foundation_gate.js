@@ -77,17 +77,55 @@ async function runPart4B1GateTests() {
       pass('3. Supplier listing relationship (fk_pools_supplier_listing) is valid');
     } catch (e) { fail('3. Supplier listing relationship is valid', e); }
 
-    // 4. Historical pools remain intact
+    // 4. Historical pools remain intact (isolated disposable fixture)
     try {
-      const [pools] = await db.query('SELECT * FROM pools WHERE id IN (1, 2) ORDER BY id ASC');
-      assert.strictEqual(pools.length, 2, 'Historical pools 1 and 2 must exist');
-      assert.strictEqual(pools[0].pool_code, 'MJ-POOL-0001');
-      assert.strictEqual(pools[1].pool_code, 'MJ-POOL-0002');
-      assert.strictEqual(pools[0].product_spec_id, null, 'Pool 1 product_spec_id must be null');
-      assert.strictEqual(pools[1].product_spec_id, null, 'Pool 2 product_spec_id must be null');
-      assert.strictEqual(pools[0].supplier_listing_id, null, 'Pool 1 supplier_listing_id must be null');
-      assert.strictEqual(pools[1].supplier_listing_id, null, 'Pool 2 supplier_listing_id must be null');
-      pass('4. Historical pools remain intact with unassigned product_spec_id and supplier_listing_id');
+      const [supRows] = await db.query("SELECT id FROM users WHERE role = 'SUPPLIER' ORDER BY id ASC LIMIT 1");
+      const [prodRows] = await db.query('SELECT id FROM products ORDER BY id ASC LIMIT 1');
+      assert.ok(supRows.length > 0 && prodRows.length > 0, 'Valid supplier and product must exist for disposable historical-pool fixture');
+      const histSupplierId = supRows[0].id;
+      const histProductId = prodRows[0].id;
+      const histSuffix = `${Date.now().toString(36).slice(-5)}${Math.random().toString(36).slice(2, 6)}`;
+      const histCode1 = `P4H1-${histSuffix}`;
+      const histCode2 = `P4H2-${histSuffix}`;
+      const createdIds = [];
+
+      try {
+        const [ins1] = await db.query(
+          `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, supplier_listing_id, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+           VALUES (?, ?, ?, NULL, NULL, 100, 10, 1, 1000.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+          [histCode1, histSupplierId, histProductId]
+        );
+        createdIds.push(ins1.insertId);
+
+        const [ins2] = await db.query(
+          `INSERT INTO pools (pool_code, supplier_id, product_id, product_spec_id, supplier_listing_id, target_qty, supplier_min_qty, buyer_min_qty, current_price_per_unit, status, expires_at)
+           VALUES (?, ?, ?, NULL, NULL, 100, 10, 1, 1000.00, 'ACTIVE', DATE_ADD(NOW(), INTERVAL 7 DAY))`,
+          [histCode2, histSupplierId, histProductId]
+        );
+        createdIds.push(ins2.insertId);
+
+        const [pools] = await db.query(
+          'SELECT * FROM pools WHERE id IN (?, ?) ORDER BY id ASC',
+          [createdIds[0], createdIds[1]]
+        );
+        assert.strictEqual(pools.length, 2, 'Disposable historical pools 1 and 2 must exist');
+        assert.strictEqual(pools[0].pool_code, histCode1);
+        assert.strictEqual(pools[1].pool_code, histCode2);
+        assert.strictEqual(Number(pools[0].product_id), Number(histProductId), 'Historical pool 1 product_id must remain intact');
+        assert.strictEqual(Number(pools[1].product_id), Number(histProductId), 'Historical pool 2 product_id must remain intact');
+        assert.strictEqual(pools[0].product_spec_id, null, 'Historical pool 1 product_spec_id must be null');
+        assert.strictEqual(pools[1].product_spec_id, null, 'Historical pool 2 product_spec_id must be null');
+        assert.strictEqual(pools[0].supplier_listing_id, null, 'Historical pool 1 supplier_listing_id must be null');
+        assert.strictEqual(pools[1].supplier_listing_id, null, 'Historical pool 2 supplier_listing_id must be null');
+        pass('4. Historical pools remain intact with unassigned product_spec_id and supplier_listing_id');
+      } finally {
+        if (createdIds.length > 0) {
+          await db.query(
+            'DELETE FROM pools WHERE id IN (?) AND pool_code IN (?, ?)',
+            [createdIds, histCode1, histCode2]
+          );
+        }
+      }
     } catch (e) { fail('4. Historical pools remain intact', e); }
 
     // 5. Invalid foreign key references are rejected

@@ -8,8 +8,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useAuthAppearance } from '../context/AuthAppearanceContext';
-import { AuthAppearanceControl } from '../components/auth/AuthAppearanceControl';
-import { AuthHeroPanel } from '../components/auth/AuthHeroPanel';
+import { AuthPageShell } from '../components/auth/AuthPageShell';
 import { GoogleAuthButton } from '../components/auth/GoogleAuthButton';
 import { Logo } from '../components/ui/Logo';
 import { Button } from '../components/ui/Button';
@@ -18,7 +17,8 @@ import { toast } from 'react-toastify';
 import { Mail, Lock, AlertCircle } from 'lucide-react';
 
 export const LoginPage = () => {
-  const [identifier, setIdentifier] = useState('');
+  const location = useLocation();
+  const [identifier, setIdentifier] = useState(location.state?.email || '');
   const [password, setPassword] = useState('');
   const [rememberMe, setRememberMe] = useState(true);
   const [error, setError] = useState(null);
@@ -29,7 +29,6 @@ export const LoginPage = () => {
   const { login, loginWithGoogle } = useAuth();
   const { preferences } = useAuthAppearance();
   const navigate = useNavigate();
-  const location = useLocation();
   const requestedFrom = location.state?.from?.pathname;
 
   const resolveLoginDestination = (userRole) => {
@@ -69,10 +68,14 @@ export const LoginPage = () => {
       const msg = errData?.message || err.message || 'Authentication failed';
 
       if (code === 'EMAIL_NOT_VERIFIED') {
-        const targetEmail = errData?.email || (identifier.includes('@') ? identifier.trim() : '');
+        const targetEmail = errData?.email || (identifier.includes('@') ? identifier.trim().toLowerCase() : '');
         setUnverifiedEmail(targetEmail);
-        setError('Please verify your email address to continue.');
-        toast.error('Email verification required.');
+        toast.info('Please verify your email address with the 6-digit code to continue.');
+        navigate('/verify-email', {
+          state: { email: targetEmail, from: location.state?.from || null },
+          replace: true
+        });
+        return;
       } else {
         setError(msg);
         toast.error(msg);
@@ -290,59 +293,14 @@ export const LoginPage = () => {
   );
 
   return (
-    <div
-      className="min-h-[calc(100vh-4.5rem)] flex items-center justify-center py-2 px-3 sm:px-4 transition-colors duration-300 relative overflow-hidden"
-      style={{ background: 'var(--bg-auth)' }}
+    <AuthPageShell
+      pageType="signin"
+      preferences={preferences}
+      desktopMaxWidthClass="lg:max-w-[clamp(44rem,66vw,140rem)]"
+      formMinHeightClass="lg:min-h-[400px]"
     >
-      {/* Preserved Appearance Customizer Control (Hidden from view to prevent clutter) */}
-      <div className="hidden" aria-hidden="true">
-        <AuthAppearanceControl />
-      </div>
-
-      {/* ORIGINAL LAYOUT MODE (Reversible single-card center presentation) */}
-      {preferences.layoutStyle === 'original' ? (
-        <div
-          className="w-full max-w-md p-5 sm:p-6 rounded-3xl auth-box-enhanced miljor-fade-up relative z-10 shadow-xl my-auto border"
-          style={{
-            backgroundColor: 'var(--bg-surface)',
-            borderColor: 'var(--border-subtle)',
-          }}
-        >
-          {renderForm()}
-        </div>
-      ) : (
-        /* ENHANCED SPLIT LUXURY LAYOUT (Dedicated Sign In Experience) */
-        <div
-          className={`w-full ${
-            preferences.showBrandPanel ? 'max-w-4xl' : 'max-w-md'
-          } rounded-3xl auth-box-enhanced miljor-fade-up shadow-2xl relative z-10 overflow-hidden transition-all duration-300 my-auto`}
-        >
-          <div className={`grid ${preferences.showBrandPanel ? 'grid-cols-1 lg:grid-cols-12' : 'grid-cols-1'}`}>
-            {/* Left Dedicated Sign-In Hero Panel */}
-            {preferences.showBrandPanel && (
-              <AuthHeroPanel
-                pageType="signin"
-                showBackgroundImage={preferences.showBackgroundImage}
-                className="lg:col-span-5 min-h-[240px] lg:min-h-[400px]"
-              />
-            )}
-
-            {/* Right Sign-In Form Panel */}
-            <div
-              className={`${
-                preferences.showBrandPanel ? 'lg:col-span-7' : 'col-span-1'
-              } p-4 sm:p-5 lg:p-6 flex flex-col justify-center min-h-[400px]`}
-              style={{
-                background: 'var(--bg-auth-form)',
-                boxShadow: 'var(--shadow-auth-form)',
-              }}
-            >
-              {renderForm()}
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
+      {renderForm()}
+    </AuthPageShell>
   );
 };
 

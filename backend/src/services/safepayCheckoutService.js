@@ -251,9 +251,11 @@ class SafepayCheckoutService {
       // Non-fatal if mock client does not implement passport token
     }
 
-    const frontendBase = process.env.FRONTEND_URL || 'http://localhost:3000';
-    const effectiveRedirectUrl = redirectUrl || `${frontendBase}/payment/return?order_id=${order.id}&beacon=${trackerToken}`;
-    const effectiveCancelUrl = cancelUrl || `${frontendBase}/payment/cancelled?order_id=${order.id}`;
+    const frontendBase = safepayAdapter.normalizeFrontendBaseUrl();
+    const defaultRedirectUrl = `${frontendBase}/payment/return?order_id=${order.id}&beacon=${trackerToken}`;
+    const defaultCancelUrl = `${frontendBase}/payment/cancelled?order_id=${order.id}`;
+    const effectiveRedirectUrl = safepayAdapter.resolveSafeFrontendReturnUrl(redirectUrl, defaultRedirectUrl);
+    const effectiveCancelUrl = safepayAdapter.resolveSafeFrontendReturnUrl(cancelUrl, defaultCancelUrl);
 
     const checkoutUrl = safepayAdapter.constructV3CheckoutUrl({
       trackerToken,

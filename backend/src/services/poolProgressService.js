@@ -8,7 +8,7 @@
 
 const db = require('../config/db');
 const tierPricingService = require('./tierPricingService');
-const { DEMAND_ELIGIBLE_STATUSES, isDemandEligible } = require('./reservationDemandPolicy');
+const { DEMAND_ELIGIBLE_STATUSES, isDemandEligible, isValidStatus } = require('./reservationDemandPolicy');
 const { evaluatePoolParticipationEligibility } = require('./supplierEligibilityPolicy');
 
 class PoolProgressService {
@@ -94,6 +94,41 @@ class PoolProgressService {
   }
 
   /**
+   * Shared status-breakdown evaluator (OBS-33 + R9-A).
+   * Counts only DEMAND_ELIGIBLE_STATUSES toward eligibleDemandQty, ignores valid non-demand-eligible
+   * statuses (PENDING_DEPOSIT, CANCELLED, EXPIRED), and fails closed on genuinely unknown statuses.
+   *
+   * @param {Array<{ status: string, status_qty: number|string }>} statusBreakdown
+   * @param {number|string} poolId
+   * @returns {{ eligibleDemandQty: number, unknownDemandAdjustment: number, safeDemandQty: number, unknownStatuses: string[] }}
+   */
+  auditStatusBreakdown(statusBreakdown, poolId) {
+    let eligibleDemandQty = 0;
+    let unknownDemandAdjustment = 0;
+    const unknownStatuses = [];
+
+    if (Array.isArray(statusBreakdown) && statusBreakdown.length > 0) {
+      for (const sb of statusBreakdown) {
+        const qty = Number(sb.status_qty || 0);
+        if (!isValidStatus(sb.status)) {
+          console.warn(`[PoolProgressService] WARNING: Unknown reservation status '${sb.status}' detected in pool ${poolId}. Applying fail-closed capacity protection.`);
+          unknownDemandAdjustment += qty;
+          unknownStatuses.push(sb.status);
+        } else if (isDemandEligible(sb.status)) {
+          eligibleDemandQty += qty;
+        }
+      }
+    }
+
+    return {
+      eligibleDemandQty: Number(eligibleDemandQty.toFixed(4)),
+      unknownDemandAdjustment: Number(unknownDemandAdjustment.toFixed(4)),
+      safeDemandQty: Number((eligibleDemandQty + unknownDemandAdjustment).toFixed(4)),
+      unknownStatuses
+    };
+  }
+
+  /**
    * Evaluates participation eligibility for a pool without exposing confidential internals.
    *
    * @param {Object} pool - Joined pool data row
@@ -122,6 +157,21 @@ class PoolProgressService {
     const executor = options.connection || db;
     const parsedPoolId = parseInt(poolId, 10);
     if (isNaN(parsedPoolId)) return null;
+
+    const eligibleStatuses = Array.isArray(DEMAND_ELIGIBLE_STATUSES)
+      ? DEMAND_ELIGIBLE_STATUSES.filter(s => typeof s === 'string' && s.trim().length > 0)
+      : [];
+    const hasEligibleStatuses = eligibleStatuses.length > 0;
+    const statusPlaceholders = hasEligibleStatuses ? eligibleStatuses.map(() => '?').join(', ') : '';
+    const aggQtyExpr = hasEligibleStatuses
+      ? `COALESCE(SUM(CASE WHEN r.status IN (${statusPlaceholders}) THEN r.quantity ELSE 0 END), 0)`
+      : '0';
+    const activeCountExpr = hasEligibleStatuses
+      ? `COUNT(CASE WHEN r.status IN (${statusPlaceholders}) THEN r.id ELSE NULL END)`
+      : '0';
+    const snapshotParams = hasEligibleStatuses
+      ? [...eligibleStatuses, ...eligibleStatuses, parsedPoolId]
+      : [parsedPoolId];
 
     // Single consistent query: joins pool, products, specifications, supplier listings,
     // supplier user & profile, and sums all non-terminal reservations.
@@ -163,9 +213,9 @@ class PoolProgressService {
         u.role AS supplier_role, u.is_verified AS supplier_is_verified,
         u.area AS supplier_area,
         sp.verification_status AS supplier_profile_verification_status,
-        -- Authoritative reservation aggregation (strictly whitelisted active demand statuses)
-        COALESCE(SUM(CASE WHEN r.status IN ('RESERVED', 'CONFIRMED', 'PAID') THEN r.quantity ELSE 0 END), 0) AS authoritative_aggregate_qty,
-        COUNT(CASE WHEN r.status IN ('RESERVED', 'CONFIRMED', 'PAID') THEN r.id ELSE NULL END) AS active_reservations_count
+        -- Authoritative reservation aggregation (parameterized from reservationDemandPolicy.DEMAND_ELIGIBLE_STATUSES)
+        ${aggQtyExpr} AS authoritative_aggregate_qty,
+        ${activeCountExpr} AS active_reservations_count
       FROM pools p
       JOIN products pr ON p.product_id = pr.id
       LEFT JOIN product_specifications ps ON p.product_spec_id = ps.id
@@ -175,26 +225,21 @@ class PoolProgressService {
       LEFT JOIN reservations r ON p.id = r.pool_id
       WHERE p.id = ?
       GROUP BY p.id, pr.id, ps.id, sl.id, u.id, sp.id`,
-      [parsedPoolId]
+      snapshotParams
     );
 
     if (!rows || rows.length === 0) return null;
     const pool = rows[0];
 
-    // Status audit for OBS-33 fail-closed guarantee: check if any unknown statuses exist in pool
+    // Status audit for OBS-33 fail-closed guarantee: check if any unknown statuses exist in pool.
+    // Reuses authoritative reservationDemandPolicy.isValidStatus() so valid non-demand-eligible
+    // statuses (e.g. PENDING_DEPOSIT, CANCELLED, EXPIRED) are excluded cleanly without drift,
+    // while genuinely unknown statuses retain fail-closed capacity protection.
     const [statusBreakdown] = await executor.query(
       'SELECT status, SUM(quantity) AS status_qty, COUNT(*) AS status_count FROM reservations WHERE pool_id = ? GROUP BY status',
       [parsedPoolId]
     );
-    let unknownDemandAdjustment = 0;
-    if (statusBreakdown && statusBreakdown.length > 0) {
-      for (const sb of statusBreakdown) {
-        if (!['RESERVED', 'CONFIRMED', 'PAID', 'CANCELLED', 'EXPIRED'].includes(sb.status)) {
-          console.warn(`[PoolProgressService] WARNING: Unknown reservation status '${sb.status}' detected in pool ${parsedPoolId}. Applying fail-closed capacity protection.`);
-          unknownDemandAdjustment += Number(sb.status_qty || 0);
-        }
-      }
-    }
+    const { unknownDemandAdjustment } = this.auditStatusBreakdown(statusBreakdown, parsedPoolId);
 
     // Fetch price tiers ordered by min_qty ASC
     const [tiers] = await executor.query(
@@ -437,16 +482,24 @@ class PoolProgressService {
     const poolIds = pools.map(p => p.id);
     const supplierIds = [...new Set(pools.map(p => p.supplier_id))];
 
-    // Batch query: authoritative reservation sums for all pools
-    const [aggRows] = await db.query(
-      `SELECT pool_id, COALESCE(SUM(quantity), 0) AS authoritative_qty
+    // Batch query: authoritative reservation status breakdown for all pools (consistent with getPoolSnapshot)
+    const [statusRows] = await db.query(
+      `SELECT pool_id, status, COALESCE(SUM(quantity), 0) AS status_qty
        FROM reservations
-       WHERE pool_id IN (?) AND status IN ('RESERVED', 'CONFIRMED', 'PAID')
-       GROUP BY pool_id`,
+       WHERE pool_id IN (?)
+       GROUP BY pool_id, status`,
       [poolIds]
     );
+    const breakdownByPool = new Map();
+    statusRows.forEach(r => {
+      if (!breakdownByPool.has(r.pool_id)) breakdownByPool.set(r.pool_id, []);
+      breakdownByPool.get(r.pool_id).push(r);
+    });
     const aggMap = new Map();
-    aggRows.forEach(r => aggMap.set(r.pool_id, Number(r.authoritative_qty)));
+    poolIds.forEach(pid => {
+      const { safeDemandQty } = this.auditStatusBreakdown(breakdownByPool.get(pid) || [], pid);
+      aggMap.set(pid, safeDemandQty);
+    });
 
     // Batch query: price tiers for all pools
     const [tierRows] = await db.query(

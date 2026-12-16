@@ -139,6 +139,12 @@ async function runPart4E4FulfillmentGate() {
     // 0. Safety Guard Check
     await assertTestDatabaseSafety(db, 'part4e4_fulfillment_gate');
 
+    const [[devPoolsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.pools');
+    const [[devResBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.reservations');
+    const [[devOrdersBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.orders');
+    const [[devPaymentsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.payments');
+    const [[devEventsBefore]] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.order_fulfillment_events');
+
     // Start local HTTP test server
     testServer = http.createServer(app);
     await new Promise((resolve) => {
@@ -778,11 +784,11 @@ async function runPart4E4FulfillmentGate() {
     const [devPayments] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.payments');
     const [devEvents] = await db.query('SELECT COUNT(*) AS c FROM miljor_db.order_fulfillment_events');
 
-    assert.strictEqual(Number(devPools[0].c), 2, 'miljor_db pools must be 2');
-    assert.strictEqual(Number(devRes[0].c), 0, 'miljor_db reservations must be 0');
-    assert.strictEqual(Number(devOrders[0].c), 0, 'miljor_db orders must be 0');
-    assert.strictEqual(Number(devPayments[0].c), 0, 'miljor_db payments must be 0');
-    assert.strictEqual(Number(devEvents[0].c), 0, 'miljor_db fulfillment events must be 0');
+    assert.strictEqual(Number(devPools[0].c), Number(devPoolsBefore.c), 'miljor_db pools must remain unchanged');
+    assert.strictEqual(Number(devRes[0].c), Number(devResBefore.c), 'miljor_db reservations must remain unchanged');
+    assert.strictEqual(Number(devOrders[0].c), Number(devOrdersBefore.c), 'miljor_db orders must remain unchanged');
+    assert.strictEqual(Number(devPayments[0].c), Number(devPaymentsBefore.c), 'miljor_db payments must remain unchanged');
+    assert.strictEqual(Number(devEvents[0].c), Number(devEventsBefore.c), 'miljor_db fulfillment events must remain unchanged');
     recordPass('Database Isolation: Development database miljor_db remains 100% PRISTINE (zero test data leakage)');
 
   } catch (err) {

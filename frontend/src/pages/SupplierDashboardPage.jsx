@@ -1,7 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
-import { buildApiUrl } from '../api/config';
+import apiClient from '../api/client';
+import { fetchWithNavCache, getCachedValue } from '../utils/navCache';
+import { isPoolDisplayActive } from '../utils/poolExpiryDisplay';
 import { AppShell } from '../components/layout/AppShell';
 import {
   Package,
@@ -21,42 +23,52 @@ import { toast } from 'react-toastify';
 
 export const SupplierDashboardPage = () => {
   const { user, token } = useAuth();
-  const [loading, setLoading] = useState(true);
-  const [subscription, setSubscription] = useState(null);
-  const [profile, setProfile] = useState(null);
-  const [pools, setPools] = useState([]);
-  const [openRequestsCount, setOpenRequestsCount] = useState(0);
+  const dashKey = `supplier:dashboard:${user?.id || 'me'}`;
+  const cachedDash = user?.id ? getCachedValue(dashKey, 20000)?.data : null;
+  const [loading, setLoading] = useState(!cachedDash);
+  const [subscription, setSubscription] = useState(() => cachedDash?.subscription || null);
+  const [profile, setProfile] = useState(() => cachedDash?.profile || null);
+  const [pools, setPools] = useState(() => cachedDash?.pools || []);
+  const [poolsServerTime, setPoolsServerTime] = useState(() => cachedDash?.poolsServerTime || null);
+  const [openRequestsCount, setOpenRequestsCount] = useState(() => cachedDash?.openRequestsCount || 0);
 
   useEffect(() => {
     const fetchData = async () => {
       try {
-        setLoading(true);
-        const headers = { Authorization: `Bearer ${token}` };
-        const [subRes, profRes, poolsRes, openReqRes] = await Promise.allSettled([
-          fetch(buildApiUrl('/supplier/subscription'), { headers }),
-          fetch(buildApiUrl('/supplier/profile'), { headers }),
-          fetch(buildApiUrl('/pools/supplier/my'), { headers }),
-          fetch(buildApiUrl('/procurement/supplier/open-requests'), { headers }),
-        ]);
-
-        if (subRes.status === 'fulfilled' && subRes.value.ok) {
-          const subData = await subRes.value.json();
-          setSubscription(subData.data?.entitlements || null);
-        }
-        if (profRes.status === 'fulfilled' && profRes.value.ok) {
-          const profData = await profRes.value.json();
-          setProfile(profData.data?.profile || null);
-        }
-        if (poolsRes.status === 'fulfilled' && poolsRes.value.ok) {
-          const poolsData = await poolsRes.value.json();
-          const list = poolsData.data?.pools || poolsData.pools || [];
-          setPools(Array.isArray(list) ? list : []);
-        }
-        if (openReqRes.status === 'fulfilled' && openReqRes.value.ok) {
-          const openData = await openReqRes.value.json();
-          const reqs = openData.data?.requests || openData.requests || [];
-          setOpenRequestsCount(Array.isArray(reqs) ? reqs.length : 0);
-        }
+        if (!getCachedValue(dashKey, 20000)?.data) setLoading(true);
+        const snap = await fetchWithNavCache(
+          dashKey,
+          async () => {
+            const [subRes, profRes, poolsRes, openReqRes] = await Promise.allSettled([
+              apiClient.get('/supplier/subscription'),
+              apiClient.get('/supplier/profile'),
+              apiClient.get('/pools/supplier/my'),
+              apiClient.get('/procurement/supplier/open-requests'),
+            ]);
+            const nextSub = subRes.status === 'fulfilled' ? (subRes.value.data?.data?.entitlements || null) : null;
+            const nextProf = profRes.status === 'fulfilled' ? (profRes.value.data?.data?.profile || null) : null;
+            const poolsData = poolsRes.status === 'fulfilled' ? poolsRes.value.data : null;
+            const rawPools = poolsData?.data?.pools || poolsData?.pools || [];
+            const nextPools = Array.isArray(rawPools) ? rawPools : [];
+            const nextServerTime = poolsData?.data?.server_time || poolsData?.server_time || null;
+            const openData = openReqRes.status === 'fulfilled' ? openReqRes.value.data : null;
+            const reqs = openData?.data?.requests || openData?.requests || [];
+            const nextOpenCount = Array.isArray(reqs) ? reqs.length : 0;
+            return {
+              subscription: nextSub,
+              profile: nextProf,
+              pools: nextPools,
+              poolsServerTime: nextServerTime,
+              openRequestsCount: nextOpenCount,
+            };
+          },
+          { ttlMs: 20000 }
+        );
+        setSubscription(snap.subscription);
+        setProfile(snap.profile);
+        setPools(snap.pools);
+        setPoolsServerTime(snap.poolsServerTime);
+        setOpenRequestsCount(snap.openRequestsCount);
       } catch {
         toast.error('Failed to load supplier dashboard data');
       } finally {
@@ -67,7 +79,7 @@ export const SupplierDashboardPage = () => {
     if (token) {
       fetchData();
     }
-  }, [token]);
+  }, [token, dashKey]);
 
   const currentPlan = subscription?.plan_code || subscription?.current_plan || 'STARTER';
   const maxFam = subscription?.max_allowed_families ?? subscription?.max_families ?? 4;
@@ -80,14 +92,12 @@ export const SupplierDashboardPage = () => {
         : Math.max(0, maxFam - usedFam);
   const percentUsed = maxFam > 0 ? Math.min(100, Math.round((usedFam / maxFam) * 100)) : 0;
 
-  const activePoolsCount = pools.filter((p) =>
-    ['OPEN', 'ACTIVE', 'LOCKED', 'IN_PROGRESS'].includes(String(p.status || '').toUpperCase())
-  ).length;
+  const activePoolsCount = pools.filter((p) => isPoolDisplayActive(p, poolsServerTime)).length;
   const isVerified = profile?.verification_status === 'VERIFIED';
 
   return (
     <AppShell>
-      <div className="miljor-fade-up max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-7 w-full space-y-6">
+      <div className="miljor-fade-up w-full max-w-full mx-auto px-4 sm:px-6 lg:px-8 py-7 w-full space-y-6">
         {/* Editorial Header */}
         <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 pb-5 border-b border-[var(--border-subtle)]">
           <div className="space-y-1.5">
@@ -95,7 +105,12 @@ export const SupplierDashboardPage = () => {
               <span className="text-[11px] uppercase tracking-[0.16em] font-semibold text-[var(--brand-accent)]">
                 Supplier Operations Hub
               </span>
-              {isVerified ? (
+              {loading ? (
+                <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-muted)] font-medium">
+                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                  <span>Loading status…</span>
+                </span>
+              ) : isVerified ? (
                 <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full border miljor-badge-active font-medium">
                   <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
                   <span>Verified Supplier</span>
@@ -103,7 +118,7 @@ export const SupplierDashboardPage = () => {
               ) : (
                 <span className="inline-flex items-center gap-1 text-[11px] px-2.5 py-0.5 rounded-full border miljor-badge-pending font-medium">
                   <Clock className="w-3.5 h-3.5 shrink-0" />
-                  <span>{(profile?.verification_status || 'PENDING').replace(/_/g, ' ')}</span>
+                  <span>{(profile?.verification_status || 'UNVERIFIED').replace(/_/g, ' ')}</span>
                 </span>
               )}
             </div>
@@ -164,26 +179,26 @@ export const SupplierDashboardPage = () => {
                 Catalog Slots
               </span>
               <span className="text-[10px] px-2 py-0.5 rounded-full font-semibold border border-[var(--border-default)] text-[var(--brand-accent)]">
-                {currentPlan}
+                {loading ? 'Loading…' : currentPlan}
               </span>
             </div>
             <div>
               <div className="flex items-baseline gap-1.5 tabular-nums">
                 <span className="text-2xl font-bold text-[var(--text-primary)]">{loading ? '—' : usedFam}</span>
-                <span className="text-xs text-[var(--text-muted)]">/ {maxFam} families</span>
+                <span className="text-xs text-[var(--text-muted)]">{loading ? '/ — families' : `/ ${maxFam} families`}</span>
               </div>
               <div className="w-full bg-[var(--bg-surface)] h-1.5 rounded-full overflow-hidden mt-2.5">
                 <div
                   className="h-full transition-all duration-300 rounded-full"
                   style={{
-                    width: `${percentUsed}%`,
+                    width: `${loading ? 0 : percentUsed}%`,
                     backgroundColor: percentUsed >= 100 ? '#d97706' : 'var(--brand-accent)',
                   }}
                 />
               </div>
             </div>
             <div className="flex items-center justify-between text-[11px] text-[var(--text-secondary)]">
-              <span>{remainingFam} slots left</span>
+              <span>{loading ? 'Loading quota…' : `${remainingFam} slots left`}</span>
               <Link to="/supplier/subscription" className="font-semibold text-[var(--brand-accent)] hover:underline">
                 Manage Plan
               </Link>
@@ -334,7 +349,7 @@ export const SupplierDashboardPage = () => {
                 <div className="space-y-1">
                   <div className="flex items-center gap-2 text-xs font-semibold text-[var(--text-primary)]">
                     <Tag className="w-4 h-4 text-[var(--brand-accent)] shrink-0" />
-                    <span>Price &amp; Offers</span>
+                    <span>Offers</span>
                   </div>
                   <p className="text-[11px] text-[var(--text-secondary)] leading-relaxed">
                     Update wholesale rates, MOQs, and volume discount tiers.
@@ -350,7 +365,7 @@ export const SupplierDashboardPage = () => {
             <div className="space-y-4">
               <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-3">
                 <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-                  Trust &amp; Settlement
+                  Trust
                 </h2>
                 <span className="text-[11px] font-medium text-[var(--text-muted)]">
                   {profile?.verification_level?.replace(/_/g, ' ') || 'LEVEL 1'}
@@ -391,7 +406,7 @@ export const SupplierDashboardPage = () => {
               to="/supplier/profile"
               className="inline-flex items-center justify-between p-3 rounded-xl border border-[var(--border-default)] hover:border-[var(--brand-accent)] text-xs font-semibold text-[var(--text-primary)] transition-colors"
             >
-              <span>Manage Business Profile &amp; Delivery Hub</span>
+              <span>Manage Profile</span>
               <ArrowRight className="w-4 h-4 text-[var(--brand-accent)]" />
             </Link>
           </div>

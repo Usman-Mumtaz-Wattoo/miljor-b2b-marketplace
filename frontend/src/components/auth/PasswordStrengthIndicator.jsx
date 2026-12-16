@@ -104,36 +104,39 @@ export function PasswordStrengthIndicator({
         </div>
       )}
 
-      {/* Live Requirement Checklist in One Horizontal Line */}
+      {/* Live Requirement Checklist in One Horizontal Line (mobile single-line; desktop unchanged) */}
       {showChecklist && (
-        <div className="flex flex-wrap items-center justify-between gap-x-2.5 gap-y-1 text-[11px] font-sans pt-0.5">
-          <div className="flex items-center gap-1.5 shrink-0">
+        <div
+          data-testid="password-requirements-row"
+          className="flex flex-nowrap lg:flex-wrap items-center justify-between gap-x-0.5 min-[360px]:gap-x-1 min-[430px]:gap-x-1.5 sm:gap-x-2 lg:gap-x-2.5 lg:gap-y-1 text-[7.25px] min-[360px]:text-[8.25px] min-[390px]:text-[9px] min-[430px]:text-[10px] sm:text-[11px] lg:text-[11px] tracking-[-0.025em] min-[430px]:tracking-[-0.01em] sm:tracking-normal font-sans pt-0.5 whitespace-nowrap"
+        >
+          <div className="flex items-center gap-0.5 sm:gap-1 lg:gap-1.5 shrink-0">
             {isLengthValid ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 lg:w-3.5 lg:h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             ) : (
-              <span className="w-3.5 h-3.5 flex items-center justify-center text-stone-400">•</span>
+              <span className="w-2.5 h-2.5 sm:w-3 sm:h-3 lg:w-3.5 lg:h-3.5 flex items-center justify-center text-stone-400">•</span>
             )}
             <span style={{ color: isLengthValid ? 'var(--text-primary)' : 'var(--text-muted)' }}>
               8+ characters
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-1 lg:gap-1.5 shrink-0">
             {hasLetter ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 lg:w-3.5 lg:h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             ) : (
-              <span className="w-3.5 h-3.5 flex items-center justify-center text-stone-400">•</span>
+              <span className="w-2.5 h-2.5 sm:w-3 sm:h-3 lg:w-3.5 lg:h-3.5 flex items-center justify-center text-stone-400">•</span>
             )}
             <span style={{ color: hasLetter ? 'var(--text-primary)' : 'var(--text-muted)' }}>
               Contains letters
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-1 lg:gap-1.5 shrink-0">
             {hasNumber ? (
-              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 lg:w-3.5 lg:h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
             ) : (
-              <span className="w-3.5 h-3.5 flex items-center justify-center text-stone-400">•</span>
+              <span className="w-2.5 h-2.5 sm:w-3 sm:h-3 lg:w-3.5 lg:h-3.5 flex items-center justify-center text-stone-400">•</span>
             )}
             <span style={{ color: hasNumber ? 'var(--text-primary)' : 'var(--text-muted)' }}>
               Contains numbers
@@ -141,13 +144,13 @@ export function PasswordStrengthIndicator({
           </div>
 
           {confirmPassword !== null && (
-            <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-0.5 sm:gap-1 lg:gap-1.5 shrink-0">
               {isMatch ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <Check className="w-2.5 h-2.5 sm:w-3 sm:h-3 lg:w-3.5 lg:h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
               ) : confirmPassword.length > 0 ? (
-                <X className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                <X className="w-2.5 h-2.5 sm:w-3 sm:h-3 lg:w-3.5 lg:h-3.5 text-red-500 shrink-0" />
               ) : (
-                <span className="w-3.5 h-3.5 flex items-center justify-center text-stone-400">•</span>
+                <span className="w-2.5 h-2.5 sm:w-3 sm:h-3 lg:w-3.5 lg:h-3.5 flex items-center justify-center text-stone-400">•</span>
               )}
               <span
                 style={{
